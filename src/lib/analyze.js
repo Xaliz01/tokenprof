@@ -6,8 +6,12 @@ const {
   charsToTokens,
   resolveLocalFileChars,
   recordedReadChars,
+  groupToolCallsIntoTurns,
+  remainingTurnsAfter,
   estimateContextReplayImpact,
   estimateRereadImpact,
+  buildSessionCaps,
+  boundImpactsToSession,
   formatImpactSuffix,
   impactSortKey,
 } = require('./waste-impact');
@@ -117,6 +121,7 @@ function analyzeSession(session, options = {}) {
   let explorationBefore = 0;
   let explorationAfter = 0;
   let totalToolCalls = 0;
+  const toolTimestamps = [];
 
   let idx = 0;
   for (const event of session.events) {
@@ -131,6 +136,7 @@ function analyzeSession(session, options = {}) {
     if (!isTool && !isShell) continue;
 
     totalToolCalls += 1;
+    toolTimestamps.push(event.ts || event.timestamp || null);
     const name = event.tool || event.tool_name || (isShell ? 'Shell' : 'Unknown');
     const category = isShell ? 'Shell' : toolCategory(name);
     tools[category] = (tools[category] || 0) + 1;
@@ -203,19 +209,27 @@ function analyzeSession(session, options = {}) {
     idx += 1;
   }
 
-  // Fill remaining steps now that total is known.
+  // Group parallel tool calls into estimated LLM turns (not raw tool-call counts).
+  const turns = groupToolCallsIntoTurns(toolTimestamps);
   for (const s of shells) {
-    s.remaining_steps = Math.max(0, totalToolCalls - s.call_index - 1);
+    const turnIdx = turns.turnIndexByCall[s.call_index] ?? s.call_index;
+    s.remaining_turns = remainingTurnsAfter(turnIdx, turns.totalTurns);
+    s.remaining_steps = s.remaining_turns; // legacy alias
   }
   for (const entry of reads.values()) {
-    entry.remaining_steps_after_first_extra =
-      entry.call_indexes.length >= 2
-        ? Math.max(0, totalToolCalls - entry.call_indexes[1] - 1)
-        : 0;
+    if (entry.call_indexes.length >= 2) {
+      const firstExtraCall = entry.call_indexes[1];
+      const turnIdx = turns.turnIndexByCall[firstExtraCall] ?? firstExtraCall;
+      entry.remaining_turns_after_first_extra = remainingTurnsAfter(turnIdx, turns.totalTurns);
+    } else {
+      entry.remaining_turns_after_first_extra = 0;
+    }
+    entry.remaining_steps_after_first_extra = entry.remaining_turns_after_first_extra;
   }
 
   const metrics = collectTokenMetrics(session);
   const model = metrics.model || (session.models && session.models[0]) || null;
+  const sessionCaps = buildSessionCaps(metrics);
 
   // Aggregate reads by path + attach size/impact estimates when available.
   const fileReads = new Map();
@@ -236,6 +250,7 @@ function analyzeSession(session, options = {}) {
       slices: [],
       chars: null,
       file_tokens: null,
+      remaining_turns_after_first_extra: 0,
       remaining_steps_after_first_extra: 0,
       impact: null,
     };
@@ -247,10 +262,11 @@ function analyzeSession(session, options = {}) {
     if (chars != null) {
       fr.chars = Math.max(fr.chars || 0, chars);
     }
-    fr.remaining_steps_after_first_extra = Math.max(
-      fr.remaining_steps_after_first_extra,
-      entry.remaining_steps_after_first_extra || 0
+    fr.remaining_turns_after_first_extra = Math.max(
+      fr.remaining_turns_after_first_extra,
+      entry.remaining_turns_after_first_extra || 0
     );
+    fr.remaining_steps_after_first_extra = fr.remaining_turns_after_first_extra;
     fileReads.set(entry.path, fr);
   }
 
@@ -261,13 +277,17 @@ function analyzeSession(session, options = {}) {
       fr.impact = estimateRereadImpact({
         readCount: fr.read_count,
         fileTokens: fr.file_tokens,
-        remainingStepsAfterFirstExtra: fr.remaining_steps_after_first_extra,
+        remainingTurnsAfterFirstExtra: fr.remaining_turns_after_first_extra,
         model,
       });
     }
   }
 
-  const hottestFiles = [...fileReads.values()]
+  // Cap/scale re-read impacts against real session totals before ranking.
+  const allFileReadItems = [...fileReads.values()];
+  boundImpactsToSession(allFileReadItems, sessionCaps);
+
+  const hottestFiles = allFileReadItems
     .sort((a, b) => {
       const impactDelta = impactSortKey(b.impact) - impactSortKey(a.impact);
       if (impactDelta !== 0) return impactDelta;
@@ -292,7 +312,7 @@ function analyzeSession(session, options = {}) {
     if (s.output_chars > 0) {
       impact = estimateContextReplayImpact({
         injectedTokens: charsToTokens(s.output_chars),
-        remainingSteps: s.remaining_steps,
+        remainingTurns: s.remaining_turns,
         model,
       });
     }
@@ -317,7 +337,10 @@ function analyzeSession(session, options = {}) {
     shellImpactsByCommand.set(key, cur);
   }
 
-  const verboseShell = [...shellImpactsByCommand.values()]
+  const allShellItems = [...shellImpactsByCommand.values()];
+  boundImpactsToSession(allShellItems, sessionCaps);
+
+  const verboseShell = allShellItems
     .sort((a, b) => {
       const impactDelta = impactSortKey(b.impact) - impactSortKey(a.impact);
       if (impactDelta !== 0) return impactDelta;
@@ -363,6 +386,7 @@ function analyzeSession(session, options = {}) {
     estimated_cost: metrics.estimated_cost,
     estimated_cost_fmt: formatCost(metrics.estimated_cost),
     total_tool_calls: totalToolCalls,
+    total_llm_turns: turns.totalTurns,
     tools,
     exploration: {
       before_first_write: explorationBefore,
@@ -388,9 +412,14 @@ function mergeImpacts(a, b) {
   const injected = (a.injected_tokens || 0) + (b.injected_tokens || 0);
   const replay = (a.est_replay_tokens || 0) + (b.est_replay_tokens || 0);
   const cost = roundMoneySum((a.est_cost || 0) + (b.est_cost || 0));
+  const remainingTurns = Math.max(
+    a.remaining_turns || a.remaining_steps || 0,
+    b.remaining_turns || b.remaining_steps || 0
+  );
   return {
     injected_tokens: injected,
-    remaining_steps: Math.max(a.remaining_steps || 0, b.remaining_steps || 0),
+    remaining_turns: remainingTurns,
+    remaining_steps: remainingTurns,
     est_replay_tokens: replay,
     est_total_tokens: injected + replay,
     est_cost: cost,
