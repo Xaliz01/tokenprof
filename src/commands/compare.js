@@ -6,12 +6,15 @@ const { readEvents, groupSessions, findSession } = require('../lib/storage');
 const { analyzeSession, compareSessions } = require('../lib/analyze');
 const { formatCompare } = require('../lib/format');
 const { createRedactor } = require('../lib/redact');
+const { resolveOutputTarget, writeCommandOutput } = require('../lib/output');
 
 async function compareCommand(args) {
   const aId = args.sessionA || args._[0];
   const bId = args.sessionB || args._[1];
   if (!aId || !bId) {
-    throw new Error('Usage: tokenprof compare <sessionA> <sessionB> [--md] [--redact] [--json]');
+    throw new Error(
+      'Usage: tokenprof compare <sessionA> <sessionB> [--md] [--redact] [--json] [-o|--out [path]]'
+    );
   }
 
   const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
@@ -40,8 +43,13 @@ async function compareCommand(args) {
   }
 
   const comparison = compareSessions(analysisA, analysisB);
-  const out = formatCompare(comparison, { md: args.md, json: args.json });
-  process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
+  const target = resolveOutputTarget(args, { command: 'compare', workspaceRoot });
+  const out = formatCompare(comparison, { md: target.md, json: target.json });
+  if (target.outPath) {
+    writeCommandOutput(target.outPath, out, 'compare');
+  } else {
+    process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
+  }
 }
 
 module.exports = { compareCommand };

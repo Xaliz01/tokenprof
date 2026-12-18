@@ -6,6 +6,7 @@ const { readEvents, groupSessions, recentSessions } = require('../lib/storage');
 const { analyzeSession, summarizeForReport } = require('../lib/analyze');
 const { formatReport } = require('../lib/format');
 const { createRedactor } = require('../lib/redact');
+const { resolveOutputTarget, writeCommandOutput } = require('../lib/output');
 
 async function reportCommand(args) {
   const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
@@ -38,8 +39,13 @@ async function reportCommand(args) {
     });
   }
 
-  const out = formatReport(summaries, { md: args.md, json: args.json });
-  process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
+  const target = resolveOutputTarget(args, { command: 'report', workspaceRoot });
+  const out = formatReport(summaries, { md: target.md, json: target.json });
+  if (target.outPath) {
+    writeCommandOutput(target.outPath, out, 'report');
+  } else {
+    process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
+  }
 }
 
 module.exports = { reportCommand };

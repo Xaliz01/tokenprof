@@ -6,6 +6,7 @@ const { readEvents, groupSessions, findSession } = require('../lib/storage');
 const { analyzeSession } = require('../lib/analyze');
 const { formatInspect } = require('../lib/format');
 const { createRedactor } = require('../lib/redact');
+const { resolveOutputTarget, writeCommandOutput } = require('../lib/output');
 
 async function inspectCommand(args) {
   const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
@@ -36,8 +37,13 @@ async function inspectCommand(args) {
     analysis = redactor.redactObject(analysis);
   }
 
-  const out = formatInspect(analysis, { md: args.md, json: args.json });
-  process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
+  const target = resolveOutputTarget(args, { command: 'inspect', workspaceRoot });
+  const out = formatInspect(analysis, { md: target.md, json: target.json });
+  if (target.outPath) {
+    writeCommandOutput(target.outPath, out, 'inspect');
+  } else {
+    process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
+  }
 }
 
 module.exports = { inspectCommand };

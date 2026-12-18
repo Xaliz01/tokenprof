@@ -48,11 +48,11 @@ tokenprof uninstall
 
 ## Commands
 
-### `tokenprof report [--last N] [--redact] [--md] [--json]`
+### `tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]`
 
 Lists recent sessions (default last 10) with session id, time range, duration, model(s), estimated cost, input / cache-read / output tokens, tool breakdown, and waste signals.
 
-### `tokenprof inspect [session-id] [--redact] [--md] [--json]`
+### `tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]`
 
 Detailed autopsy of one session (defaults to most recent; supports id prefix match):
 
@@ -60,6 +60,8 @@ Detailed autopsy of one session (defaults to most recent; supports id prefix mat
 - Hottest / re-read files (full vs sliced) with optional `est.` token/$ impact
 - Verbose shell commands (output chars/KB injected into context) with `est.` replay cost
 - Loop / waste signals sorted by highest estimated impact when size is known
+
+`est.` waste impacts multiply by remaining **LLM turns** (parallel tool calls within ~2s are one turn), then cap/scale against the session’s real token & cost totals so a single re-read can never exceed what the session actually spent.
 
 Example:
 
@@ -87,7 +89,7 @@ Command                     Runs  Max output         Est. impact
 npm test -- packages/...    2     15000 (14.6KB)     est. ~Nx / est. ~$Y
 ```
 
-### `tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json]`
+### `tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json] [-o|--out [path]]`
 
 Side-by-side A/B benchmark with exact deltas and % changes (cost, tokens, tool counts, exploration-before-write, largest shell output, duration).
 
@@ -100,7 +102,7 @@ Read calls                        4          1          -3      -75%
 Exploration before first Write    5          1          -4      -80%
 ```
 
-### `tokenprof advise [--last N] [--redact] [--md] [--json]`
+### `tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]`
 
 Aggregates recent sessions into the top 2–4 quantified bottlenecks with a concrete experiment to try next.
 
@@ -116,6 +118,31 @@ tokenprof advise — 2 session(s)
    Try next: Pipe shell commands through filters…
 ```
 
+## Writing reports with `--out` / `-o`
+
+`-o` / `--out` writes `report`, `inspect`, `compare`, or `advise` output to a file (parent directories are created automatically):
+
+```bash
+tokenprof inspect --out report.md
+tokenprof inspect -o reports/session.json
+tokenprof report --out=out/summary.md --redact
+tokenprof compare sess-a sess-b --out compare.json
+```
+
+If the path ends in `.md` / `.markdown` or `.json` and you did not pass `--md` / `--json`, the format is inferred. Explicit `--md` / `--json` always wins.
+
+Bare `--out` / `-o` (no path) writes Markdown into the gitignored reports folder:
+
+```bash
+tokenprof inspect --out
+# → .tokenprof/reports/inspect-YYYYMMDD-HHMMSS.md
+
+tokenprof report --out --json
+# → .tokenprof/reports/report-YYYYMMDD-HHMMSS.json
+```
+
+Stdout prints a short confirmation (`Wrote inspect output to …`) instead of the full report body.
+
 ## Safe sharing with `--redact`
 
 `--redact` anonymizes repo names, file paths (e.g. `area-1/file-a.ts`, preserving extensions and directory grouping), grep patterns, and shell commands (`shell:test`, `shell:typecheck`, `shell:git`, `shell:cmd-1`, …).
@@ -125,6 +152,7 @@ Use it when pasting into an AI chat, a PR, or a workplace doc:
 ```bash
 tokenprof inspect --redact --md
 tokenprof advise --redact --md
+tokenprof inspect --redact --out
 ```
 
 ## Adapter architecture

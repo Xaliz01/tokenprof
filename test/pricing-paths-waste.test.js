@@ -25,6 +25,12 @@ const {
   estimateContextReplayImpact,
   estimateRereadImpact,
   formatImpactSuffix,
+  groupToolCallsIntoTurns,
+  remainingTurnsAfter,
+  buildSessionCaps,
+  capImpactToSession,
+  boundImpactsToSession,
+  FALLBACK_BATCH_FACTOR,
 } = require('../src/lib/waste-impact');
 
 describe('billable tokens / cost (Cursor inclusive input)', () => {
@@ -221,12 +227,13 @@ describe('waste impact estimates', () => {
 
     const impact = estimateContextReplayImpact({
       injectedTokens: injected,
-      remainingSteps: 4,
+      remainingTurns: 4,
       model: 'claude-sonnet-4',
     });
     assert.equal(impact.injected_tokens, 3000);
     assert.equal(impact.est_replay_tokens, 12_000);
     assert.equal(impact.est_total_tokens, 15_000);
+    assert.equal(impact.remaining_turns, 4);
 
     const pricing = lookupPricing('claude-sonnet-4');
     const expected =
@@ -239,7 +246,7 @@ describe('waste impact estimates', () => {
     const impact = estimateRereadImpact({
       readCount: 7,
       fileTokens: 1000,
-      remainingStepsAfterFirstExtra: 3,
+      remainingTurnsAfterFirstExtra: 3,
       model: 'claude-sonnet-4',
     });
     assert.equal(impact.extra_reads, 6);
@@ -254,9 +261,207 @@ describe('waste impact estimates', () => {
       null
     );
     assert.equal(
-      estimateContextReplayImpact({ injectedTokens: 0, remainingSteps: 10, model: 'x' }),
+      estimateContextReplayImpact({ injectedTokens: 0, remainingTurns: 10, model: 'x' }),
       null
     );
+  });
+
+  it('groups parallel tool calls into LLM turns by timestamp gap', () => {
+    const base = Date.parse('2026-06-01T12:00:00.000Z');
+    // Turn 0: 5 parallel reads within 2s; Turn 1: after a 5s gap; Turn 2: another gap
+    const timestamps = [
+      new Date(base).toISOString(),
+      new Date(base + 100).toISOString(),
+      new Date(base + 200).toISOString(),
+      new Date(base + 300).toISOString(),
+      new Date(base + 400).toISOString(),
+      new Date(base + 5000).toISOString(),
+      new Date(base + 5100).toISOString(),
+      new Date(base + 12000).toISOString(),
+    ];
+    const turns = groupToolCallsIntoTurns(timestamps);
+    assert.equal(turns.usedTimestamps, true);
+    assert.equal(turns.totalTurns, 3);
+    assert.deepEqual(turns.turnIndexByCall, [0, 0, 0, 0, 0, 1, 1, 2]);
+    assert.equal(remainingTurnsAfter(0, 3), 2);
+    assert.equal(remainingTurnsAfter(1, 3), 1);
+    assert.equal(remainingTurnsAfter(2, 3), 0);
+  });
+
+  it('falls back to batch factor when timestamps are missing', () => {
+    const timestamps = Array(12).fill(null);
+    const turns = groupToolCallsIntoTurns(timestamps);
+    assert.equal(turns.usedTimestamps, false);
+    assert.equal(turns.totalTurns, Math.ceil(12 / FALLBACK_BATCH_FACTOR));
+    assert.equal(turns.turnIndexByCall[0], 0);
+    assert.equal(turns.turnIndexByCall[5], 1);
+    assert.equal(turns.turnIndexByCall[11], 2);
+  });
+
+  it('caps individual impact to session totals', () => {
+    const raw = estimateRereadImpact({
+      readCount: 10,
+      fileTokens: 50_000,
+      remainingTurnsAfterFirstExtra: 100,
+      model: 'claude-sonnet-4',
+    });
+    assert.ok(raw.est_total_tokens > 5_000_000);
+
+    const caps = buildSessionCaps({
+      input_tokens: 5_100_000,
+      cache_read_input_tokens: 4_900_000,
+      estimated_cost: 4.68,
+    });
+    const capped = capImpactToSession(raw, caps);
+    assert.ok(capped.est_total_tokens <= caps.totalTokens);
+    assert.ok(capped.est_replay_tokens <= caps.cacheReadTokens);
+    assert.ok(capped.est_cost <= caps.totalCost);
+  });
+
+  it('scales aggregate category impacts so the sum never exceeds session totals', () => {
+    const caps = buildSessionCaps({
+      input_tokens: 100_000,
+      cache_read_input_tokens: 80_000,
+      estimated_cost: 1.0,
+    });
+    const items = [
+      {
+        impact: estimateRereadImpact({
+          readCount: 5,
+          fileTokens: 20_000,
+          remainingTurnsAfterFirstExtra: 10,
+          model: 'claude-sonnet-4',
+        }),
+      },
+      {
+        impact: estimateRereadImpact({
+          readCount: 4,
+          fileTokens: 15_000,
+          remainingTurnsAfterFirstExtra: 8,
+          model: 'claude-sonnet-4',
+        }),
+      },
+    ];
+    const before0 = items[0].impact.est_cost;
+    const before1 = items[1].impact.est_cost;
+    boundImpactsToSession(items, caps);
+
+    const sumTokens = items.reduce((s, i) => s + i.impact.est_total_tokens, 0);
+    const sumCost = items.reduce((s, i) => s + i.impact.est_cost, 0);
+    assert.ok(sumTokens <= caps.totalTokens + 1); // allow rounding
+    assert.ok(sumCost <= caps.totalCost + 1e-6);
+    // Relative ranking preserved
+    assert.equal(items[0].impact.est_cost >= items[1].impact.est_cost, before0 >= before1);
+  });
+
+  it('large re-read in a multi-tool session never exceeds session actual totals', () => {
+    const dir = makeTempWorkspace('tokenprof-waste-cap-');
+    try {
+      const sessionId = 'sess-big-reread';
+      const model = 'claude-sonnet-4';
+      const base = Date.parse('2026-07-01T10:00:00.000Z');
+      const events = [];
+
+      // Turn 0: 6 parallel Read/Grep calls (within 2s) — first full read of a huge file
+      for (let i = 0; i < 6; i += 1) {
+        events.push({
+          adapter: 'cursor',
+          event: 'postToolUse',
+          type: 'tool',
+          session_id: sessionId,
+          ts: new Date(base + i * 50).toISOString(),
+          model,
+          tool: i % 2 === 0 ? 'Read' : 'Grep',
+          path: i % 2 === 0 ? 'src/huge-module.ts' : 'src',
+          pattern: i % 2 === 0 ? undefined : 'export',
+          content_chars: i % 2 === 0 ? 120_000 : undefined,
+        });
+      }
+
+      // Many more turns of parallel batches that re-read the same huge file
+      // (old estimator: remaining_tool_calls ≈ 180 would explode impact).
+      let t = base + 10_000;
+      for (let turn = 0; turn < 30; turn += 1) {
+        for (let j = 0; j < 6; j += 1) {
+          events.push({
+            adapter: 'cursor',
+            event: 'postToolUse',
+            type: 'tool',
+            session_id: sessionId,
+            ts: new Date(t + j * 40).toISOString(),
+            model,
+            tool: j === 0 ? 'Read' : 'Grep',
+            path: j === 0 ? 'src/huge-module.ts' : 'src',
+            pattern: j === 0 ? undefined : `pat-${turn}-${j}`,
+            content_chars: j === 0 ? 120_000 : undefined,
+          });
+        }
+        t += 10_000;
+      }
+
+      events.push({
+        adapter: 'cursor',
+        event: 'stop',
+        type: 'stop',
+        session_id: sessionId,
+        ts: new Date(t).toISOString(),
+        model,
+        models: [model],
+        metrics: {
+          input_tokens: 5_100_000,
+          output_tokens: 37_000,
+          cache_read_input_tokens: 4_950_000,
+          cache_creation_input_tokens: 0,
+        },
+      });
+
+      writeSessions(dir, events);
+      const result = runCli(['inspect', sessionId, '--json'], { cwd: dir });
+      assert.equal(result.status, 0, result.stderr);
+      const data = JSON.parse(result.stdout);
+
+      assert.ok(data.total_tool_calls >= 180, `expected many tool calls, got ${data.total_tool_calls}`);
+      assert.ok(data.total_llm_turns < data.total_tool_calls, 'turns should be fewer than raw tool calls');
+      assert.ok(data.total_llm_turns <= 40, `expected ~31 turns, got ${data.total_llm_turns}`);
+
+      const sessionTokens = data.metrics.input_tokens;
+      const sessionCost = data.estimated_cost;
+      assert.ok(sessionTokens > 0);
+      assert.ok(sessionCost > 0);
+
+      const hot = data.hottest_files.find((f) => f.path.includes('huge-module'));
+      assert.ok(hot, 'expected huge-module in hottest files');
+      assert.ok(hot.impact, 'expected impact for re-read file');
+      assert.ok(
+        hot.impact.est_total_tokens <= sessionTokens,
+        `re-read est tokens ${hot.impact.est_total_tokens} must not exceed session ${sessionTokens}`
+      );
+      assert.ok(
+        hot.impact.est_cost <= sessionCost,
+        `re-read est cost ${hot.impact.est_cost} must not exceed session ${sessionCost}`
+      );
+      if (data.metrics.cache_read_input_tokens > 0) {
+        assert.ok(hot.impact.est_replay_tokens <= data.metrics.cache_read_input_tokens);
+      }
+
+      const rereadWaste = data.waste_signals.find((w) => w.type === 'repeated_reads');
+      if (rereadWaste && rereadWaste.impact) {
+        assert.ok(rereadWaste.impact.est_total_tokens <= sessionTokens);
+        assert.ok(rereadWaste.impact.est_cost <= sessionCost);
+      }
+
+      // Aggregate of all hottest-file impacts also stays under session totals.
+      const sumTokens = data.hottest_files
+        .filter((f) => f.impact)
+        .reduce((s, f) => s + f.impact.est_total_tokens, 0);
+      const sumCost = data.hottest_files
+        .filter((f) => f.impact)
+        .reduce((s, f) => s + f.impact.est_cost, 0);
+      assert.ok(sumTokens <= sessionTokens);
+      assert.ok(sumCost <= sessionCost);
+    } finally {
+      rmTemp(dir);
+    }
   });
 
   it('inspect attaches est. impact to verbose shell and waste signals', () => {

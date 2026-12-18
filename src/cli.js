@@ -13,10 +13,10 @@ const USAGE = `tokenprof — local-first token profiler for AI coding agents
 Usage:
   tokenprof init [--local] [--command <cmd>]
   tokenprof uninstall
-  tokenprof report [--last N] [--redact] [--md] [--json]
-  tokenprof inspect [session-id] [--redact] [--md] [--json]
-  tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json]
-  tokenprof advise [--last N] [--redact] [--md] [--json]
+  tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof hook <event> [--root <dir>]   (invoked by agent hooks; reads JSON on stdin)
 
 Options:
@@ -27,6 +27,12 @@ Options:
   --redact         Anonymize paths, greps, and shell commands for safe sharing
   --md             Markdown output
   --json           JSON output
+  -o, --out [path] Write output to a file (creates parent dirs).
+                   If path is omitted, writes Markdown to
+                   .tokenprof/reports/<command>-<timestamp>.md
+                   (or .json when --json is passed).
+                   If path ends in .md/.markdown or .json and neither
+                   --md nor --json is set, format is inferred.
   -h, --help       Show help
   -v, --version    Show version
 `;
@@ -69,7 +75,7 @@ async function run(argv) {
 
 /**
  * Lightweight argv parser (zero deps).
- * Supports --flag, --key value, --key=value, and ordered positionals.
+ * Supports --flag, --key value, --key=value, -o [path], and ordered positionals.
  */
 function parseArgs(argv, options = {}) {
   const positionalNames = options.positional || [];
@@ -81,6 +87,7 @@ function parseArgs(argv, options = {}) {
     json: false,
     last: 10,
     command: null,
+    out: null,
   };
 
   let i = 0;
@@ -100,7 +107,15 @@ function parseArgs(argv, options = {}) {
       } else {
         key = arg.slice(2);
         const next = argv[i + 1];
-        if (next && !next.startsWith('-') && needsValue(key)) {
+        if (key === 'out') {
+          // Bare --out when at end of argv or next token is another flag.
+          if (next && !next.startsWith('-')) {
+            value = next;
+            i += 1;
+          } else {
+            value = true;
+          }
+        } else if (next && !next.startsWith('-') && needsValue(key)) {
           value = next;
           i += 1;
         } else {
@@ -108,8 +123,15 @@ function parseArgs(argv, options = {}) {
         }
       }
       assignFlag(result, key, value);
+    } else if (arg === '-o') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('-')) {
+        result.out = next;
+        i += 1;
+      } else {
+        result.out = true;
+      }
     } else if (arg.startsWith('-') && arg !== '-') {
-      // short flags unused beyond help/version handled above
       throw new Error(`Unknown option ${arg}`);
     } else {
       result._.push(arg);
@@ -125,7 +147,7 @@ function parseArgs(argv, options = {}) {
 }
 
 function needsValue(key) {
-  return key === 'last' || key === 'command' || key === 'cwd' || key === 'adapter';
+  return key === 'last' || key === 'command' || key === 'cwd' || key === 'adapter' || key === 'root';
 }
 
 function assignFlag(result, key, value) {
@@ -156,6 +178,16 @@ function assignFlag(result, key, value) {
       break;
     case 'adapter':
       result.adapter = String(value);
+      break;
+    case 'root':
+      result.root = String(value);
+      break;
+    case 'out':
+      if (value === true || value === '') {
+        result.out = true;
+      } else {
+        result.out = String(value);
+      }
       break;
     case 'help':
       result.help = true;
