@@ -17,11 +17,12 @@ Usage:
   tokenprof inspect [session-id] [--redact] [--md] [--json]
   tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json]
   tokenprof advise [--last N] [--redact] [--md] [--json]
-  tokenprof hook <event>          (invoked by agent hooks; reads JSON on stdin)
+  tokenprof hook <event> [--root <dir>]   (invoked by agent hooks; reads JSON on stdin)
 
 Options:
-  --local          Install hooks using node <absolute path to bin/tokenprof.js>
+  --local          Install hooks using <process.execPath> <absolute bin path>
   --command <cmd>  Custom hook invocation command (overrides --local)
+  --root <dir>     Explicit workspace root for hook ingestion (embedded by init)
   --last N         Number of recent sessions (default: 10)
   --redact         Anonymize paths, greps, and shell commands for safe sharing
   --md             Markdown output

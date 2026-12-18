@@ -5,12 +5,29 @@ const path = require('node:path');
 
 /**
  * Resolve the workspace root for tokenprof data (.tokenprof/).
- * Prefer explicit workspace/root fields from hook payloads, then walk
- * up from cwd looking for .tokenprof or .cursor, else fall back to cwd.
+ *
+ * Priority:
+ * 1. Explicit `--root` / options.root
+ * 2. Multi-root `workspace_roots` with smart matching (path → session → markers → cwd)
+ * 3. Other single workspace fields from the payload
+ * 4. Walk up from cwd looking for .tokenprof / .cursor / .git
+ * 5. cwd
  */
 function resolveWorkspaceRoot(options = {}) {
   const payload = options.payload || null;
   const cwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
+
+  if (options.root) {
+    return path.resolve(options.root);
+  }
+
+  const roots = normalizeWorkspaceRoots(extractWorkspaceRootsList(payload));
+  if (roots.length === 1) {
+    return roots[0];
+  }
+  if (roots.length > 1) {
+    return resolveAmongWorkspaceRoots(roots, payload, cwd);
+  }
 
   const fromPayload = extractWorkspaceFromPayload(payload);
   if (fromPayload) {
@@ -23,6 +40,11 @@ function resolveWorkspaceRoot(options = {}) {
   return cwd;
 }
 
+/**
+ * Legacy helper: first matching workspace field from a payload.
+ * For arrays (workspace_roots), returns the first non-empty string.
+ * Prefer resolveWorkspaceRoot for multi-root-aware selection.
+ */
 function extractWorkspaceFromPayload(payload) {
   if (!payload || typeof payload !== 'object') return null;
 
@@ -52,6 +74,206 @@ function extractWorkspaceFromPayload(payload) {
   return null;
 }
 
+function extractWorkspaceRootsList(payload) {
+  if (!payload || typeof payload !== 'object') return [];
+  const raw = payload.workspace_roots ?? payload.workspaceRoots;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim());
+}
+
+function normalizeWorkspaceRoots(roots) {
+  const seen = new Set();
+  const out = [];
+  for (const root of roots) {
+    const resolved = path.resolve(root);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    out.push(resolved);
+  }
+  return out;
+}
+
+function resolveAmongWorkspaceRoots(roots, payload, cwd) {
+  // 1. Longest path-prefix match against payload paths (file_path, cwd, …).
+  const byPath = matchRootByPayloadPaths(payload, roots);
+  if (byPath) return byPath;
+
+  // 2. Prefer an already-instrumented root; session id wins when present.
+  const byMarker = matchRootByMarkers(roots, extractSessionIdFromPayload(payload));
+  if (byMarker) return byMarker;
+
+  // 3. process.cwd() / options.cwd if it falls inside a workspace root.
+  const byCwd = matchRootByPath(cwd, roots);
+  if (byCwd) return byCwd;
+
+  // 4. Last resort: first listed root (historical behavior).
+  return roots[0];
+}
+
+function matchRootByPayloadPaths(payload, roots) {
+  if (!payload || typeof payload !== 'object') return null;
+
+  const candidates = collectPayloadPathCandidates(payload);
+  let best = null;
+  let bestLen = -1;
+
+  for (const candidate of candidates) {
+    const matched = matchRootByPath(candidate, roots);
+    if (!matched) continue;
+    const len = matched.length;
+    if (len > bestLen) {
+      best = matched;
+      bestLen = len;
+    }
+  }
+
+  return best;
+}
+
+function collectPayloadPathCandidates(payload) {
+  const found = [];
+  const push = (value) => {
+    if (typeof value === 'string' && value.trim()) {
+      found.push(value.trim());
+    }
+  };
+
+  const keys = [
+    'file_path',
+    'filePath',
+    'target_file',
+    'targetFile',
+    'path',
+    'working_directory',
+    'workingDirectory',
+    'cwd',
+    'directory',
+    'dir',
+    'workspace_root',
+    'workspaceRoot',
+  ];
+
+  for (const key of keys) {
+    push(payload[key]);
+  }
+
+  const nestedContainers = [
+    payload.tool_input,
+    payload.toolInput,
+    payload.input,
+    payload.arguments,
+    payload.args,
+    payload.tool,
+    payload.workspace,
+    payload.context,
+  ].filter((v) => v && typeof v === 'object');
+
+  for (const container of nestedContainers) {
+    for (const key of keys) {
+      push(container[key]);
+    }
+  }
+
+  return found;
+}
+
+/**
+ * Longest workspace-root prefix that contains `filePath`.
+ * Roots must already be absolute/resolved.
+ */
+function matchRootByPath(filePath, roots) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  let resolved;
+  try {
+    resolved = path.resolve(filePath);
+  } catch {
+    return null;
+  }
+
+  let best = null;
+  let bestLen = -1;
+  for (const root of roots) {
+    if (isPathInsideRoot(resolved, root) && root.length > bestLen) {
+      best = root;
+      bestLen = root.length;
+    }
+  }
+  return best;
+}
+
+function isPathInsideRoot(absPath, root) {
+  if (absPath === root) return true;
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  return absPath.startsWith(prefix);
+}
+
+function matchRootByMarkers(roots, sessionId) {
+  if (sessionId) {
+    const withSession = roots.filter((root) => sessionsFileContainsSession(root, sessionId));
+    if (withSession.length === 1) return withSession[0];
+    if (withSession.length > 1) {
+      // Prefer the instrumented one among session matches.
+      const instrumented = withSession.find(rootLooksInstrumented);
+      return instrumented || withSession[0];
+    }
+  }
+
+  const instrumented = roots.filter(rootLooksInstrumented);
+  if (instrumented.length >= 1) return instrumented[0];
+  return null;
+}
+
+function rootLooksInstrumented(root) {
+  if (fs.existsSync(path.join(root, '.tokenprof'))) return true;
+  const hooksFile = path.join(root, '.cursor', 'hooks.json');
+  if (!fs.existsSync(hooksFile)) return false;
+  try {
+    const raw = fs.readFileSync(hooksFile, 'utf8');
+    return raw.includes('tokenprof');
+  } catch {
+    return false;
+  }
+}
+
+function sessionsFileContainsSession(root, sessionId) {
+  const file = path.join(root, '.tokenprof', 'sessions.jsonl');
+  if (!fs.existsSync(file)) return false;
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    if (!text.includes(sessionId)) return false;
+    // Confirm it's actually a session_id field value, not a coincidental substring.
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const event = JSON.parse(trimmed);
+        const id = event.session_id || event.conversation_id || event.sessionId;
+        if (id === sessionId) return true;
+      } catch {
+        // skip corrupt lines
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function extractSessionIdFromPayload(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const id =
+    payload.conversation_id ||
+    payload.conversationId ||
+    payload.session_id ||
+    payload.sessionId ||
+    payload.composerId ||
+    payload.composer_id ||
+    payload.generation_id ||
+    payload.generationId ||
+    null;
+  return typeof id === 'string' && id.trim() ? id.trim() : null;
+}
+
 function walkForWorkspaceMarkers(startDir) {
   let dir = path.resolve(startDir);
   const { root } = path.parse(dir);
@@ -78,6 +300,12 @@ function sessionsPath(workspaceRoot) {
 module.exports = {
   resolveWorkspaceRoot,
   extractWorkspaceFromPayload,
+  extractWorkspaceRootsList,
+  matchRootByPath,
+  matchRootByPayloadPaths,
+  matchRootByMarkers,
+  collectPayloadPathCandidates,
+  extractSessionIdFromPayload,
   walkForWorkspaceMarkers,
   tokenprofDir,
   sessionsPath,

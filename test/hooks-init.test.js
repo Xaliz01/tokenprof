@@ -64,7 +64,7 @@ describe('init / uninstall', () => {
     assert.match(data.hooks.postToolUse.find(isTokenprofHook).command, /tokenprof\.js hook postToolUse/);
   });
 
-  it('supports --command custom invocation', () => {
+  it('supports --command custom invocation and embeds --root', () => {
     const result = runCli(['init', '--command', '/opt/node/bin/node /opt/tokenprof/bin/tokenprof.js hook'], {
       cwd: dir,
     });
@@ -72,8 +72,30 @@ describe('init / uninstall', () => {
     const data = readHooksJson(dir);
     assert.equal(
       data.hooks.stop[0].command,
-      '/opt/node/bin/node /opt/tokenprof/bin/tokenprof.js hook stop'
+      `/opt/node/bin/node /opt/tokenprof/bin/tokenprof.js hook stop --root ${dir}`
     );
+  });
+
+  it('embeds --root <workspace> in every generated hook command', () => {
+    const result = runCli(['init'], { cwd: dir });
+    assert.equal(result.status, 0, result.stderr);
+    const data = readHooksJson(dir);
+    for (const event of ['postToolUse', 'afterShellExecution', 'stop']) {
+      const cmd = data.hooks[event][0].command;
+      assert.match(cmd, new RegExp(`tokenprof hook ${event}`));
+      assert.match(cmd, /--root /);
+      assert.ok(cmd.includes(dir), `expected --root to include workspace path in: ${cmd}`);
+    }
+  });
+
+  it('embeds process.execPath when using --local', () => {
+    const result = runCli(['init', '--local'], { cwd: dir });
+    assert.equal(result.status, 0, result.stderr);
+    const data = readHooksJson(dir);
+    const cmd = data.hooks.postToolUse.find(isTokenprofHook).command;
+    assert.ok(cmd.startsWith(process.execPath) || cmd.startsWith(`'${process.execPath}'`));
+    assert.match(cmd, /tokenprof\.js hook postToolUse/);
+    assert.match(cmd, /--root /);
   });
 
   it('adds .tokenprof/ to .gitignore without duplicates', () => {
@@ -123,5 +145,32 @@ describe('init / uninstall', () => {
     assert.ok(data.hooks.stop.every((h) => !isTokenprofHook(h)));
     assert.equal(data.hooks.postToolUse[0].command, 'echo keep');
     assert.equal(data.hooks.stop[0].command, 'echo also-keep');
+  });
+
+  it('uninstall cleanly removes hooks that include --root', () => {
+    runCli(['init', '--local'], { cwd: dir });
+    const afterInit = readHooksJson(dir);
+    assert.ok(afterInit.hooks.postToolUse.every((h) => h.command.includes('--root')));
+    assert.ok(afterInit.hooks.stop.every((h) => h.command.includes('--root')));
+
+    // Also leave a legacy-shaped tokenprof hook to prove both shapes are detected.
+    afterInit.hooks.afterShellExecution.push({
+      command: 'tokenprof hook afterShellExecution',
+    });
+    fs.writeFileSync(
+      path.join(dir, '.cursor', 'hooks.json'),
+      JSON.stringify(afterInit, null, 2) + '\n'
+    );
+
+    const result = runCli(['uninstall'], { cwd: dir });
+    assert.equal(result.status, 0, result.stderr);
+
+    const data = readHooksJson(dir);
+    for (const event of Object.keys(data.hooks || {})) {
+      assert.ok(
+        (data.hooks[event] || []).every((h) => !isTokenprofHook(h)),
+        `tokenprof hook left behind for ${event}`
+      );
+    }
   });
 });
