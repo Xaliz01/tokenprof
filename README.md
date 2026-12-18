@@ -38,6 +38,7 @@ Run a normal coding session, then:
 tokenprof report
 tokenprof inspect
 tokenprof advise
+tokenprof ui
 ```
 
 Remove only tokenprof hooks (other hooks stay intact):
@@ -70,7 +71,7 @@ Session: sess-alpha-11111111
   Time: 2026-03-01 10:00:01Z → 2026-03-01 10:05:00Z (4m 59s)
   Models: claude-sonnet-4
   Estimated cost: $0.147750
-  Tokens: in=20000 uncached=20000 cache_read=80000 cache_write=5000 out=3000 (cache-hit 80%)
+  Tokens: 20.0k in (20.0k uncached · 80.0k cache read · 5.0k cache write) · 3.0k out (80% cache hit)
   Tool calls: 9
 
 --- Tool breakdown ---
@@ -105,6 +106,25 @@ Exploration before first Write    5          1          -4      -80%
 ### `tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]`
 
 Aggregates recent sessions into the top 2–4 quantified bottlenecks with a concrete experiment to try next.
+
+### `tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]`
+
+Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, and Advise tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request.
+
+```bash
+tokenprof ui
+tokenprof ui --port 4173 --no-open
+tokenprof ui --redact          # lock redaction on (API never leaks raw paths)
+tokenprof ui --file path/to/sessions.jsonl
+```
+
+- Binds **only** to `127.0.0.1` (never `0.0.0.0`)
+- Auto-opens your browser unless `--no-open` is passed (macOS `open` / Linux `xdg-open` / Windows `cmd /c start`); browser failures never stop the server
+- If the default port is busy and `--port` was not set, tries the next free port
+- `--port 0` binds an ephemeral port (useful in tests)
+- Token counts in the UI use compact formatting (`5.10M`, `128k`) with exact integers available via tooltip; `/api/data` JSON keeps raw integers
+
+Terminal / Markdown `report`, `inspect`, and `compare` use the same compact token formatting. `--json` always keeps exact integer counts.
 
 ```text
 tokenprof advise — 2 session(s)
@@ -165,8 +185,9 @@ src/
     base.js      # adapter contract
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
-  commands/      # init, uninstall, hook, report, inspect, compare, advise
-  lib/           # storage, pricing, redact, analyze, format, hooks
+  commands/      # init, uninstall, hook, report, inspect, compare, advise, ui
+  lib/           # storage, pricing, redact, analyze, format, hooks, ui-data
+  ui/            # self-contained local dashboard HTML (no external assets)
 ```
 
 ## Model pricing
@@ -178,7 +199,8 @@ When `input_tokens >= cache_read_input_tokens` (Cursor stop-hook style), `input_
 ## Privacy & local-first
 
 - Data stays in `.tokenprof/sessions.jsonl` inside your repo workspace
-- No network calls
+- No network calls (CLI and `tokenprof ui` are fully offline)
+- `tokenprof ui` binds to `127.0.0.1` only; `--redact` locks the local API against raw path leakage
 - Hooks are append-only telemetry — they do not block tools or inject messages into the agent
 
 ## Development
