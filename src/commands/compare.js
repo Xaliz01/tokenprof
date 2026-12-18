@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { resolveWorkspaceRoot } = require('../lib/workspace');
+const { resolveWorkspaceRoot, toRepoRelativePath } = require('../lib/workspace');
 const { readEvents, groupSessions, findSession } = require('../lib/storage');
 const { analyzeSession, compareSessions } = require('../lib/analyze');
 const { formatCompare } = require('../lib/format');
@@ -22,15 +22,15 @@ async function compareCommand(args) {
   if (!sessionA) throw new Error(`Session not found: ${aId}`);
   if (!sessionB) throw new Error(`Session not found: ${bId}`);
 
-  let analysisA = analyzeSession(sessionA);
-  let analysisB = analyzeSession(sessionB);
+  let analysisA = analyzeSession(sessionA, { workspaceRoot });
+  let analysisB = analyzeSession(sessionB, { workspaceRoot });
 
   if (args.redact) {
     const repoName = path.basename(workspaceRoot);
     const redactor = createRedactor({ repoName });
     for (const s of [sessionA, sessionB]) {
       for (const e of s.events) {
-        if (e.path) redactor.redactPath(e.path);
+        if (e.path) redactor.redactPath(toRepoRelativePath(e.path, workspaceRoot));
         if (e.pattern) redactor.redactGrep(e.pattern);
         if (e.command) redactor.redactShell(e.command);
       }

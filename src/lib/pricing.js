@@ -78,20 +78,62 @@ function lookupPricing(model) {
 }
 
 /**
- * Estimate cost in USD from token metrics and optional model id.
+ * Split raw token counters into billable buckets.
+ *
+ * Cursor's stop hook reports `input_tokens` inclusive of cache-read (and often
+ * cache-write) tokens. Charging the full `input_tokens` at the uncached input
+ * price *and* charging `cache_read_input_tokens` again double-counts.
+ *
+ * Heuristic (works retroactively on recorded JSONL):
+ * - When `input_tokens >= cache_read_input_tokens` and cache-read > 0, treat
+ *   input as inclusive: uncached = max(0, input - cache_read - cache_write).
+ * - Otherwise treat counters as additive (separate uncached + cache fields).
  */
-function estimateCost(metrics = {}, model) {
-  const pricing = lookupPricing(model);
+function resolveBillableTokens(metrics = {}) {
   const input = Number(metrics.input_tokens) || 0;
   const output = Number(metrics.output_tokens) || 0;
   const cacheRead = Number(metrics.cache_read_input_tokens) || 0;
   const cacheWrite = Number(metrics.cache_creation_input_tokens) || 0;
 
+  const inputInclusiveOfCache = cacheRead > 0 && input >= cacheRead;
+  const uncachedInput = inputInclusiveOfCache
+    ? Math.max(0, input - cacheRead - cacheWrite)
+    : input;
+
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheWrite,
+    uncached_input_tokens: uncachedInput,
+    input_inclusive_of_cache: inputInclusiveOfCache,
+  };
+}
+
+/**
+ * Cache-read share of prompt tokens (true cache-hit rate when input is inclusive).
+ * Uses uncached + cache-read as the denominator (excludes output / pure cache-write).
+ */
+function cacheReadSharePercent(metrics = {}) {
+  const billed = resolveBillableTokens(metrics);
+  const denom = billed.uncached_input_tokens + billed.cache_read_input_tokens;
+  if (denom <= 0) return 0;
+  return Math.round((billed.cache_read_input_tokens / denom) * 1000) / 10;
+}
+
+/**
+ * Estimate cost in USD from token metrics and optional model id.
+ * Avoids double-counting when input_tokens already includes cache tokens.
+ */
+function estimateCost(metrics = {}, model) {
+  const pricing = lookupPricing(model);
+  const billed = resolveBillableTokens(metrics);
+
   const cost =
-    (input * pricing.input) / 1e6 +
-    (output * pricing.output) / 1e6 +
-    (cacheRead * pricing.cacheRead) / 1e6 +
-    (cacheWrite * pricing.cacheWrite) / 1e6;
+    (billed.uncached_input_tokens * pricing.input) / 1e6 +
+    (billed.output_tokens * pricing.output) / 1e6 +
+    (billed.cache_read_input_tokens * pricing.cacheRead) / 1e6 +
+    (billed.cache_creation_input_tokens * pricing.cacheWrite) / 1e6;
 
   return roundMoney(cost);
 }
@@ -110,6 +152,8 @@ module.exports = {
   MODEL_PRICING,
   DEFAULT_PRICING,
   lookupPricing,
+  resolveBillableTokens,
+  cacheReadSharePercent,
   estimateCost,
   formatCost,
   roundMoney,

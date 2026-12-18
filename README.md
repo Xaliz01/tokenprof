@@ -57,9 +57,9 @@ Lists recent sessions (default last 10) with session id, time range, duration, m
 Detailed autopsy of one session (defaults to most recent; supports id prefix match):
 
 - Exploration vs execution (Read/Grep before vs after first Write)
-- Hottest / re-read files (full vs sliced)
-- Verbose shell commands (output chars/KB injected into context)
-- Loop / waste signals
+- Hottest / re-read files (full vs sliced) with optional `est.` token/$ impact
+- Verbose shell commands (output chars/KB injected into context) with `est.` replay cost
+- Loop / waste signals sorted by highest estimated impact when size is known
 
 Example:
 
@@ -67,8 +67,8 @@ Example:
 Session: sess-alpha-11111111
   Time: 2026-03-01 10:00:01Z → 2026-03-01 10:05:00Z (4m 59s)
   Models: claude-sonnet-4
-  Estimated cost: $0.084900
-  Tokens: in=20000 cache_read=80000 cache_write=5000 out=3000
+  Estimated cost: $0.147750
+  Tokens: in=20000 uncached=20000 cache_read=80000 cache_write=5000 out=3000 (cache-hit 80%)
   Tool calls: 9
 
 --- Tool breakdown ---
@@ -83,8 +83,8 @@ Write  1
   Read/Grep after first Write: 1
 
 --- Top verbose Shell commands ---
-Command                     Runs  Max output
-npm test -- packages/...    2     15000 (14.6KB)
+Command                     Runs  Max output         Est. impact
+npm test -- packages/...    2     15000 (14.6KB)     est. ~Nx / est. ~$Y
 ```
 
 ### `tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json]`
@@ -144,6 +144,8 @@ src/
 ## Model pricing
 
 Stop events capture `input_tokens`, `output_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens`. Estimated cost uses a built-in, extensible table covering Claude, GPT, Gemini, and Grok families, with a conservative fallback for unknown models.
+
+When `input_tokens >= cache_read_input_tokens` (Cursor stop-hook style), `input_tokens` is treated as **inclusive** of cache-read/write so uncached input is `max(0, input - cache_read - cache_write)`. That keeps cost and cache-hit rate accurate for already-recorded `.tokenprof/sessions.jsonl` files as well as new sessions.
 
 ## Privacy & local-first
 
