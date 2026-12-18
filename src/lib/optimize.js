@@ -1,0 +1,405 @@
+'use strict';
+
+const path = require('node:path');
+const { resolveWorkspaceRoot, toRepoRelativePath } = require('./workspace');
+const { readEvents, groupSessions, recentSessions, findSession } = require('./storage');
+const { analyzeSession, adviseFromSessions, mergeImpacts } = require('./analyze');
+const { createRedactor } = require('./redact');
+const { formatCost } = require('./pricing');
+const {
+  formatCompactTokens,
+  formatTokenSummary,
+  shortId,
+  formatImpactCell,
+} = require('./format');
+const { formatImpactSuffix, impactSortKey } = require('./waste-impact');
+const { readEventsFromFile, resolveSessionsFile } = require('./ui-data');
+
+const AGENT_INSTRUCTIONS = [
+  'Analyze the real tokenprof session metrics below from this repository.',
+  'Propose a **short, targeted** coding-agent rule that addresses the **top 2–3 waste drivers** without bloating context.',
+  'Prefer a concise `.cursor/rules/<name>.mdc` file, or a small addition to `AGENTS.md` / workflow notes — not a long style guide.',
+  '',
+  'Your proposal must:',
+  '1. Name the waste pattern(s) it prevents (re-reads, noisy shell dumps, exploration thrash, search spam, etc.).',
+  '2. Stay minimal — one focused rule (or at most two).',
+  '3. Explain how to verify the gain: re-run a comparable task, then `tokenprof compare <before-session> <after-session>`.',
+].join('\n');
+
+/**
+ * Collect deduplicated concrete offenders across analyses, sorted by est. impact.
+ */
+function collectOffenders(analyses) {
+  const files = new Map();
+  const shells = new Map();
+  const other = [];
+
+  for (const a of analyses || []) {
+    for (const f of a.hottest_files || []) {
+      if (!(f.repeated || f.read_count >= 2)) continue;
+      const key = String(f.path || '');
+      if (!key) continue;
+      const cur = files.get(key) || {
+        kind: 'file',
+        key,
+        path: key,
+        reads: 0,
+        sessions: 0,
+        impact: null,
+      };
+      cur.reads += Number(f.read_count) || 0;
+      cur.sessions += 1;
+      if (f.impact) cur.impact = mergeImpacts(cur.impact, f.impact);
+      files.set(key, cur);
+    }
+
+    for (const sh of a.verbose_shell || []) {
+      if ((Number(sh.max_output_chars) || 0) < 5000) continue;
+      const key = String(sh.command || '');
+      if (!key) continue;
+      const cur = shells.get(key) || {
+        kind: 'shell',
+        key,
+        command: key,
+        runs: 0,
+        max_output_chars: 0,
+        max_output_kb: 0,
+        impact: null,
+      };
+      cur.runs += Number(sh.run_count) || 1;
+      const chars = Number(sh.max_output_chars) || 0;
+      if (chars > cur.max_output_chars) {
+        cur.max_output_chars = chars;
+        cur.max_output_kb = sh.max_output_kb != null ? sh.max_output_kb : Math.round(chars / 1024);
+      }
+      if (sh.impact) cur.impact = mergeImpacts(cur.impact, sh.impact);
+      shells.set(key, cur);
+    }
+
+    for (const w of a.waste_signals || []) {
+      if (!w || w.type === 'repeated_reads' || w.type === 'large_shell_output') continue;
+      other.push({
+        kind: 'signal',
+        key: `${w.type}:${w.message || ''}`,
+        type: w.type,
+        severity: w.severity,
+        message: w.message,
+        impact: w.impact || null,
+      });
+    }
+  }
+
+  // Deduplicate other signals by message text.
+  const otherByMsg = new Map();
+  for (const o of other) {
+    const msg = String(o.message || o.type || '');
+    if (!msg) continue;
+    if (!otherByMsg.has(msg)) otherByMsg.set(msg, o);
+  }
+
+  const all = [...files.values(), ...shells.values(), ...otherByMsg.values()];
+  all.sort((a, b) => {
+    const impactDelta = impactSortKey(b.impact) - impactSortKey(a.impact);
+    if (impactDelta !== 0) return impactDelta;
+    if (a.kind === 'file' && b.kind === 'file') return (b.reads || 0) - (a.reads || 0);
+    if (a.kind === 'shell' && b.kind === 'shell') {
+      return (b.max_output_chars || 0) - (a.max_output_chars || 0);
+    }
+    return String(a.key).localeCompare(String(b.key));
+  });
+
+  return all.slice(0, 10);
+}
+
+function formatOffenderLine(o) {
+  if (o.kind === 'file') {
+    return `- **Re-read file** \`${o.path}\` — ${o.reads} reads across ${o.sessions} session(s)${formatImpactSuffix(o.impact)}`;
+  }
+  if (o.kind === 'shell') {
+    const kb =
+      o.max_output_kb != null
+        ? `${o.max_output_kb}KB`
+        : `${Math.round((o.max_output_chars || 0) / 1024)}KB`;
+    return `- **Verbose shell** \`${truncate(o.command, 72)}\` — max output ${o.max_output_chars} chars (${kb}), ${o.runs} run(s)${formatImpactSuffix(o.impact)}`;
+  }
+  return `- **${o.type || 'signal'}** — ${o.message || ''}${formatImpactSuffix(o.impact)}`;
+}
+
+function truncate(s, n) {
+  const str = String(s || '');
+  if (str.length <= n) return str;
+  return `${str.slice(0, n - 1)}…`;
+}
+
+function summarizeMetrics(analyses) {
+  let totalCost = 0;
+  let totalTools = 0;
+  let totalUncached = 0;
+  let totalCacheRead = 0;
+  let totalInput = 0;
+  let totalOutput = 0;
+  let wasteCount = 0;
+
+  for (const a of analyses || []) {
+    totalCost += a.estimated_cost || 0;
+    totalTools += a.total_tool_calls || 0;
+    totalInput += a.metrics?.input_tokens || 0;
+    totalUncached += a.metrics?.uncached_input_tokens || 0;
+    totalCacheRead += a.metrics?.cache_read_input_tokens || 0;
+    totalOutput += a.metrics?.output_tokens || 0;
+    wasteCount += Array.isArray(a.waste_signals) ? a.waste_signals.length : 0;
+  }
+
+  const cacheHit =
+    totalUncached + totalCacheRead > 0
+      ? Math.round((totalCacheRead / (totalUncached + totalCacheRead)) * 1000) / 10
+      : 0;
+
+  return {
+    sessions: (analyses || []).length,
+    total_estimated_cost: totalCost,
+    total_estimated_cost_fmt: formatCost(totalCost),
+    total_tool_calls: totalTools,
+    input_tokens: totalInput,
+    uncached_input_tokens: totalUncached,
+    cache_read_input_tokens: totalCacheRead,
+    output_tokens: totalOutput,
+    cache_read_share_pct: cacheHit,
+    waste_signal_count: wasteCount,
+  };
+}
+
+/**
+ * Build a compact Markdown optimization prompt from analyzed sessions.
+ *
+ * @param {object[]} analyses
+ * @param {object} [options]
+ * @param {object} [options.advice] Precomputed adviseFromSessions result
+ * @param {string|null} [options.sessionId] When scoped to one session
+ */
+function buildOptimizePrompt(analyses, options = {}) {
+  const list = Array.isArray(analyses) ? analyses : [];
+  const advice = options.advice || adviseFromSessions(list);
+  const metrics = summarizeMetrics(list);
+  const offenders = collectOffenders(list);
+  const sessionId = options.sessionId || null;
+
+  const lines = [];
+  lines.push('# tokenprof optimization brief');
+  lines.push('');
+  lines.push('## Your task');
+  lines.push(AGENT_INSTRUCTIONS);
+  lines.push('');
+
+  lines.push('## Scope');
+  if (sessionId) {
+    lines.push(`- Target session: \`${sessionId}\``);
+  } else {
+    lines.push(`- Recent sessions analyzed: **${metrics.sessions}**`);
+  }
+  if (!list.length) {
+    lines.push('- No session data found. Install hooks with `tokenprof init`, run an agent session, then re-run `tokenprof optimize`.');
+    lines.push('');
+    lines.push('## How to close the loop');
+    lines.push('1. Capture a baseline session with tokenprof hooks installed.');
+    lines.push('2. Apply a small workflow / rules change.');
+    lines.push('3. Re-run a comparable task and verify with `tokenprof compare <before> <after>`.');
+    return lines.join('\n');
+  }
+
+  lines.push(`- Total estimated cost: **${metrics.total_estimated_cost_fmt}**`);
+  lines.push(`- Cache-hit rate: **${metrics.cache_read_share_pct}%**`);
+  lines.push(
+    `- Tokens: **${formatCompactTokens(metrics.input_tokens)}** in / **${formatCompactTokens(metrics.cache_read_input_tokens)}** cache-read / **${formatCompactTokens(metrics.output_tokens)}** out`
+  );
+  lines.push(`- Tool calls: **${metrics.total_tool_calls}**`);
+  lines.push(`- Waste signals: **${metrics.waste_signal_count}**`);
+  lines.push('');
+
+  lines.push('## Session snapshot');
+  if (sessionId && list.length === 1) {
+    const a = list[0];
+    lines.push(`- Models: ${(a.models || []).join(', ') || '—'}`);
+    lines.push(`- Cost: ${a.estimated_cost_fmt || formatCost(a.estimated_cost)}`);
+    lines.push(`- ${formatTokenSummary(a.metrics)}`);
+    lines.push(`- Tool calls: ${a.total_tool_calls}`);
+    const ex = a.exploration || {};
+    lines.push(
+      `- Exploration before first Write: ${ex.before_first_write ?? 0} (${ex.before_pct ?? 0}%)`
+    );
+  } else {
+    lines.push('| Session | Cost | In | CacheR | Out | Tools | Waste |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- |');
+    for (const a of list) {
+      const waste = Array.isArray(a.waste_signals) ? a.waste_signals.length : 0;
+      lines.push(
+        `| \`${shortId(a.session_id)}\` | ${a.estimated_cost_fmt || formatCost(a.estimated_cost)} | ${formatCompactTokens(a.metrics?.input_tokens || 0)} | ${formatCompactTokens(a.metrics?.cache_read_input_tokens || 0)} | ${formatCompactTokens(a.metrics?.output_tokens || 0)} | ${a.total_tool_calls || 0} | ${waste || '—'} |`
+      );
+    }
+  }
+  lines.push('');
+
+  lines.push('## Top waste drivers');
+  const bottlenecks = advice.bottlenecks || [];
+  if (advice.message && !bottlenecks.length) {
+    lines.push(advice.message);
+  } else if (!bottlenecks.length) {
+    lines.push('_No major waste drivers detected._');
+  } else {
+    for (const b of bottlenecks.slice(0, 3)) {
+      lines.push(`### ${b.rank}. ${b.title}`);
+      lines.push(`- Evidence: ${b.evidence}`);
+      if (b.impact) {
+        lines.push(`- Est. impact: ${formatImpactCell(b.impact)}`);
+      }
+      lines.push(`- Experiment: ${b.experiment}`);
+      lines.push('');
+    }
+  }
+  if (lines[lines.length - 1] !== '') lines.push('');
+
+  lines.push('## Concrete offenders (deduplicated, highest impact first)');
+  if (!offenders.length) {
+    lines.push('_No concrete file/shell offenders above thresholds._');
+  } else {
+    for (const o of offenders) {
+      lines.push(formatOffenderLine(o));
+    }
+  }
+  lines.push('');
+
+  lines.push('## How to close the loop');
+  lines.push('1. Apply the proposed rule / workflow change.');
+  lines.push('2. Run a comparable agent task with tokenprof hooks still installed.');
+  lines.push('3. Verify with `tokenprof compare <before-session> <after-session>` (cost, tokens, tool calls, exploration %).');
+  lines.push('4. Keep iterating on the top remaining waste driver only.');
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+}
+
+/**
+ * Structured optimize result (JSON-friendly) plus the Markdown prompt.
+ */
+function buildOptimizeResult(analyses, options = {}) {
+  const list = Array.isArray(analyses) ? analyses : [];
+  const advice = options.advice || adviseFromSessions(list);
+  const metrics = summarizeMetrics(list);
+  const offenders = collectOffenders(list);
+  const sessionId = options.sessionId || null;
+  const prompt = buildOptimizePrompt(list, { ...options, advice, sessionId });
+
+  return {
+    session_id: sessionId,
+    sessions_analyzed: metrics.sessions,
+    metrics,
+    advice: {
+      sessions_analyzed: advice.sessions_analyzed ?? metrics.sessions,
+      total_estimated_cost: advice.total_estimated_cost,
+      cache_read_share_pct: advice.cache_read_share_pct,
+      bottlenecks: (advice.bottlenecks || []).slice(0, 3),
+      ...(advice.message ? { message: advice.message } : {}),
+    },
+    offenders,
+    prompt,
+  };
+}
+
+function seedOptimizeRedactor(redactor, sessions, analyses, workspaceRoot) {
+  for (const s of sessions) {
+    for (const e of s.events || []) {
+      if (e.path) redactor.redactPath(toRepoRelativePath(e.path, workspaceRoot));
+      if (e.pattern) redactor.redactGrep(e.pattern);
+      if (e.command) redactor.redactShell(e.command);
+    }
+  }
+  for (const a of analyses) {
+    for (const f of a.hottest_files || []) {
+      if (f.path) redactor.redactPath(f.path);
+    }
+    for (const sh of a.verbose_shell || []) {
+      if (sh.command) redactor.redactShell(sh.command);
+    }
+  }
+}
+
+/**
+ * Load sessions, analyze, optionally redact, and build an optimize result.
+ * Shared by CLI and `/api/optimize`.
+ */
+function buildOptimizeData(options = {}) {
+  const workspaceRoot = resolveWorkspaceRoot({
+    cwd: options.cwd,
+    root: options.root,
+  });
+  const sessionsFile = resolveSessionsFile(workspaceRoot, options.file);
+  const events = options.file
+    ? readEventsFromFile(sessionsFile)
+    : readEvents(workspaceRoot);
+  const allSessions = groupSessions(events);
+
+  const sessionArg = options.session || options.sessionId || null;
+  let sessions;
+  let sessionId = null;
+
+  if (sessionArg) {
+    const found = findSession(allSessions, sessionArg);
+    if (!found) {
+      const err = new Error(`Session not found: ${sessionArg}`);
+      err.code = 'SESSION_NOT_FOUND';
+      throw err;
+    }
+    sessions = [found];
+    sessionId = found.session_id;
+  } else {
+    sessions = recentSessions(allSessions, options.last ?? 10);
+  }
+
+  let analyses = sessions.map((s) => analyzeSession(s, { workspaceRoot }));
+  const forceRedact = Boolean(options.redact);
+  const wantRedact = forceRedact || Boolean(options.requestRedact);
+
+  if (wantRedact) {
+    const repoName = path.basename(workspaceRoot);
+    const redactor = createRedactor({ repoName });
+    seedOptimizeRedactor(redactor, sessions, analyses, workspaceRoot);
+    analyses = analyses.map((a) => redactor.redactObject(a));
+    const advice = redactor.redactObject(adviseFromSessions(analyses));
+    const result = buildOptimizeResult(analyses, { advice, sessionId });
+    return {
+      ...result,
+      redact: true,
+      redact_locked: forceRedact,
+      repo: 'repo',
+      workspace_root: null,
+    };
+  }
+
+  const result = buildOptimizeResult(analyses, { sessionId });
+  return {
+    ...result,
+    redact: false,
+    redact_locked: forceRedact,
+    repo: path.basename(workspaceRoot),
+    workspace_root: workspaceRoot,
+  };
+}
+
+/**
+ * Format optimize output for CLI (--json vs Markdown prompt).
+ */
+function formatOptimize(result, options = {}) {
+  if (options.json) {
+    return JSON.stringify(result, null, 2);
+  }
+  return result.prompt || buildOptimizePrompt([], {});
+}
+
+module.exports = {
+  AGENT_INSTRUCTIONS,
+  collectOffenders,
+  summarizeMetrics,
+  buildOptimizePrompt,
+  buildOptimizeResult,
+  buildOptimizeData,
+  formatOptimize,
+};

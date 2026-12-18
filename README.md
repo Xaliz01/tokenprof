@@ -38,6 +38,7 @@ Run a normal coding session, then:
 tokenprof report
 tokenprof inspect
 tokenprof advise
+tokenprof optimize --copy
 tokenprof ui
 ```
 
@@ -107,9 +108,22 @@ Exploration before first Write    5          1          -4 (-80%)            -80
 
 Aggregates recent sessions into the top 2–4 quantified bottlenecks with a concrete experiment to try next.
 
+### `tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]`
+
+Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), and concrete offenders (`inspect`) sorted by estimated impact.
+
+```bash
+tokenprof optimize                  # last 10 sessions → Markdown prompt on stdout
+tokenprof optimize --session sess-a # scope to one session (id or prefix)
+tokenprof optimize --last 5 --copy  # also copy to the system clipboard
+tokenprof optimize --redact -o      # → .tokenprof/reports/optimize-<timestamp>.md
+```
+
+`--copy` uses platform-native clipboard tools (`pbcopy` on macOS, `wl-copy` / `xclip` / `xsel` on Linux, `clip` on Windows) and prints a helpful error if none are available.
+
 ### `tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]`
 
-Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, and Advise tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request.
+Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, and Advise tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`.
 
 ```bash
 tokenprof ui
@@ -140,7 +154,7 @@ tokenprof advise — 2 session(s)
 
 ## Writing reports with `--out` / `-o`
 
-`-o` / `--out` writes `report`, `inspect`, `compare`, or `advise` output to a file (parent directories are created automatically):
+`-o` / `--out` writes `report`, `inspect`, `compare`, `advise`, or `optimize` output to a file (parent directories are created automatically):
 
 ```bash
 tokenprof inspect --out report.md
@@ -172,6 +186,7 @@ Use it when pasting into an AI chat, a PR, or a workplace doc:
 ```bash
 tokenprof inspect --redact --md
 tokenprof advise --redact --md
+tokenprof optimize --redact --copy
 tokenprof inspect --redact --out
 ```
 
@@ -185,8 +200,8 @@ src/
     base.js      # adapter contract
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
-  commands/      # init, uninstall, hook, report, inspect, compare, advise, ui
-  lib/           # storage, pricing, redact, analyze, format, hooks, ui-data
+  commands/      # init, uninstall, hook, report, inspect, compare, advise, optimize, ui
+  lib/           # storage, pricing, redact, analyze, format, optimize, clipboard, hooks, ui-data
   ui/            # self-contained local dashboard HTML (no external assets)
 ```
 

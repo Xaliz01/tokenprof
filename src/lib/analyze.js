@@ -741,6 +741,7 @@ module.exports = {
   durationMs,
   formatDuration,
   detectWasteSignals,
+  mergeImpacts,
   WRITE_TOOLS,
   READ_TOOLS,
   GREP_TOOLS,

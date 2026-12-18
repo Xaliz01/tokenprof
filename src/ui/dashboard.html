@@ -417,6 +417,17 @@
     }
     .advise-try strong { color: var(--text); }
     .hidden { display: none !important; }
+    .btn-copied {
+      background: var(--ok-soft, rgba(34, 197, 94, 0.15)) !important;
+      color: var(--ok, #16a34a) !important;
+      border-color: var(--ok, #16a34a) !important;
+    }
+    .session-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
     .status-line {
       margin-top: 8px;
       font-size: 12px;
@@ -452,6 +463,7 @@
           <span>Redact</span>
         </label>
         <button type="button" id="themeToggle" title="Toggle light/dark">Theme</button>
+        <button type="button" id="optimizeCopyBtn" title="Copy an LLM-ready optimization prompt for recent sessions">Copy optimization prompt</button>
         <button type="button" class="primary" id="refreshBtn">Refresh</button>
         <div class="tabs" role="tablist">
           <button type="button" class="active-tab" data-tab="overview" id="tabOverview">Overview</button>
@@ -467,7 +479,7 @@
       <h2>No sessions yet</h2>
       <p>Install passive hooks, run a coding agent session, then hit Refresh. Data stays local in <span class="mono">.tokenprof/sessions.jsonl</span>.</p>
       <code>tokenprof init</code>
-      <p class="status-line" style="margin-top:16px">Then: tokenprof report · inspect · advise · ui</p>
+      <p class="status-line" style="margin-top:16px">Then: tokenprof report · inspect · advise · optimize · ui</p>
     </div>
 
     <div id="mainContent">
@@ -518,6 +530,7 @@
     redactToggle: document.getElementById('redactToggle'),
     themeToggle: document.getElementById('themeToggle'),
     refreshBtn: document.getElementById('refreshBtn'),
+    optimizeCopyBtn: document.getElementById('optimizeCopyBtn'),
     errorBanner: document.getElementById('errorBanner'),
     emptyState: document.getElementById('emptyState'),
     mainContent: document.getElementById('mainContent'),
@@ -674,6 +687,79 @@
       ? true
       : (el.redactToggle.checked || state.redactPreference);
     return '/api/data' + (redact ? '?redact=1' : '');
+  }
+
+  function wantRedact() {
+    return state.data && state.data.redact_locked
+      ? true
+      : (el.redactToggle.checked || state.redactPreference);
+  }
+
+  function optimizeApiUrl(sessionId) {
+    var params = [];
+    if (wantRedact()) params.push('redact=1');
+    if (sessionId) params.push('session=' + encodeURIComponent(sessionId));
+    return '/api/optimize' + (params.length ? '?' + params.join('&') : '');
+  }
+
+  function flashCopied(btn, label) {
+    if (!btn) return;
+    var prev = btn.getAttribute('data-label') || btn.textContent;
+    btn.setAttribute('data-label', prev);
+    btn.textContent = label || 'Copied!';
+    btn.classList.add('btn-copied');
+    btn.disabled = true;
+    setTimeout(function () {
+      btn.textContent = btn.getAttribute('data-label') || prev;
+      btn.classList.remove('btn-copied');
+      btn.disabled = false;
+    }, 1600);
+  }
+
+  function copyTextFallback(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (e) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function copyOptimizePrompt(btn, sessionId) {
+    if (btn) btn.disabled = true;
+    return fetch(optimizeApiUrl(sessionId), { cache: 'no-store' })
+      .then(function (res) {
+        return res.json().then(function (body) {
+          if (!res.ok) throw new Error(body && body.error ? body.error : 'HTTP ' + res.status);
+          return body;
+        });
+      })
+      .then(function (body) {
+        var prompt = body && body.prompt ? body.prompt : '';
+        if (!prompt) throw new Error('Empty optimization prompt');
+        var done = function () { flashCopied(btn); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(prompt).then(done).catch(function () {
+            if (copyTextFallback(prompt)) done();
+            else throw new Error('Clipboard unavailable in this browser context');
+          });
+        }
+        if (copyTextFallback(prompt)) done();
+        else throw new Error('Clipboard unavailable in this browser context');
+      })
+      .catch(function (err) {
+        showError('Optimize copy failed: ' + (err && err.message ? err.message : String(err)));
+        if (btn) btn.disabled = false;
+      });
   }
 
   function fetchData() {
@@ -862,6 +948,11 @@
       '</div>' +
       '<div class="mono" style="margin-top:10px;color:var(--text-muted)">Tokens: ' +
       formatTokenSummaryHtml(detail.metrics || {}) +
+      '</div>' +
+      '<div class="session-actions">' +
+      '<button type="button" id="sessionOptimizeBtn" data-session-id="' +
+      escapeHtml(detail.session_id) +
+      '" title="Copy an optimization prompt scoped to this session">Copy session optimize prompt</button>' +
       '</div></div></div>';
 
     el.sessionDetail.innerHTML =
@@ -1018,6 +1109,9 @@
   }
 
   el.refreshBtn.addEventListener('click', function () { fetchData(); });
+  el.optimizeCopyBtn.addEventListener('click', function () {
+    copyOptimizePrompt(el.optimizeCopyBtn, null);
+  });
   el.themeToggle.addEventListener('click', function () {
     var cur = document.documentElement.getAttribute('data-theme') || 'dark';
     setTheme(cur === 'dark' ? 'light' : 'dark');
@@ -1040,6 +1134,11 @@
     if (!btn) return;
     state.selectedId = btn.getAttribute('data-session-id');
     render();
+  });
+  el.sessionDetail.addEventListener('click', function (ev) {
+    var btn = ev.target.closest('#sessionOptimizeBtn');
+    if (!btn) return;
+    copyOptimizePrompt(btn, btn.getAttribute('data-session-id'));
   });
   el.compareA.addEventListener('change', renderCompare);
   el.compareB.addEventListener('change', renderCompare);
