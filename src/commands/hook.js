@@ -6,12 +6,12 @@ const { appendEvent, ensureTokenprofDir } = require('../lib/storage');
 const { estimateCost } = require('../lib/pricing');
 
 /**
- * Hook entrypoint: `tokenprof hook <eventName>`
+ * Hook entrypoint: `tokenprof hook <eventName> [--root <dir>] [--adapter <id>]`
  * Reads JSON payload from stdin, normalizes via adapter, appends to sessions.jsonl.
  * Always exits 0 without writing agent-facing blocking/warning payloads.
  */
 async function hookCommand(argv) {
-  const eventName = argv[0];
+  const { eventName, root, adapter: adapterHintFlag, rest } = parseHookArgv(argv);
   if (!eventName) {
     // Passive: do not fail the agent.
     return silentOk();
@@ -28,14 +28,20 @@ async function hookCommand(argv) {
   }
 
   try {
-    const adapterHint = argv.includes('--adapter')
-      ? argv[argv.indexOf('--adapter') + 1]
-      : payload.adapter || 'cursor';
+    const adapterHint =
+      adapterHintFlag ||
+      (rest.includes('--adapter') ? rest[rest.indexOf('--adapter') + 1] : null) ||
+      payload.adapter ||
+      'cursor';
 
     const adapter = resolveAdapter(eventName, adapterHint) || resolveAdapter(eventName, 'cursor');
     if (!adapter) return silentOk();
 
-    const workspaceRoot = resolveWorkspaceRoot({ payload, cwd: process.cwd() });
+    const workspaceRoot = resolveWorkspaceRoot({
+      payload,
+      cwd: process.cwd(),
+      root: root || undefined,
+    });
     ensureTokenprofDir(workspaceRoot);
 
     const now = new Date().toISOString();
@@ -54,6 +60,48 @@ async function hookCommand(argv) {
   }
 
   return silentOk();
+}
+
+/**
+ * Parse hook argv supporting both:
+ *   tokenprof hook postToolUse --root /path
+ *   tokenprof hook --root /path postToolUse
+ * and legacy shapes without --root.
+ */
+function parseHookArgv(argv) {
+  const rest = [];
+  let root = null;
+  let adapter = null;
+  let eventName = null;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--root') {
+      root = argv[i + 1] || null;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--root=')) {
+      root = arg.slice('--root='.length) || null;
+      continue;
+    }
+    if (arg === '--adapter') {
+      adapter = argv[i + 1] || null;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--adapter=')) {
+      adapter = arg.slice('--adapter='.length) || null;
+      continue;
+    }
+    if (!eventName && !arg.startsWith('-')) {
+      eventName = arg;
+      continue;
+    }
+    rest.push(arg);
+  }
+
+  return { eventName, root, adapter, rest };
 }
 
 function silentOk() {
@@ -91,4 +139,4 @@ function readStdin() {
   });
 }
 
-module.exports = { hookCommand, readStdin };
+module.exports = { hookCommand, readStdin, parseHookArgv };

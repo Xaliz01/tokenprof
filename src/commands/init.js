@@ -15,6 +15,7 @@ async function initCommand(args) {
     local: Boolean(args.local),
     command: args.command || null,
     binPath,
+    nodePath: process.execPath,
   });
 
   const gi = ensureGitignore(workspaceRoot);
@@ -22,7 +23,8 @@ async function initCommand(args) {
   process.stdout.write(
     [
       `Installed passive tokenprof hooks into ${result.file}`,
-      `  command: ${result.command} <event>`,
+      `  command: ${result.command} <event> --root <dir>`,
+      `  root:    ${result.root}`,
       `  events:  ${result.events.join(', ')}`,
       gi.updated
         ? `Updated ${gi.path} to ignore .tokenprof/`

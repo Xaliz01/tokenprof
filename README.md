@@ -28,7 +28,7 @@ npx tokenprof init --local
 npx tokenprof init --command '/usr/bin/node /path/to/tokenprof/bin/tokenprof.js hook'
 ```
 
-This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `stop`) and adds `.tokenprof/` to `.gitignore`.
+This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `stop`) and adds `.tokenprof/` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`). `--local` pins `process.execPath` so Cursor’s non-interactive shell doesn’t pick an older Node on `PATH`.
 
 Hooks never block the agent and never inject warnings into the conversation.
 

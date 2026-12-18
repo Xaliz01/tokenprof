@@ -14,8 +14,11 @@ function buildHookCommand(options = {}) {
   if (options.command) return options.command;
 
   if (options.local) {
+    // Pin the Node binary used at init time so Cursor's non-interactive
+    // shell (which may have an older default `node` on PATH) still works.
+    const nodePath = options.nodePath || process.execPath;
     const binPath = options.binPath || path.resolve(__dirname, '../../bin/tokenprof.js');
-    return `node ${shellQuote(binPath)} hook`;
+    return `${shellQuote(nodePath)} ${shellQuote(binPath)} hook`;
   }
 
   return 'tokenprof hook';
@@ -24,9 +27,9 @@ function buildHookCommand(options = {}) {
 function shellQuote(filePath) {
   // Quote if spaces or special chars; keep absolute paths usable on Unix.
   if (/[\s'"\\$`]/.test(filePath)) {
-    return `'${filePath.replace(/'/g, `'\\''`)}'`;
+    return `'${String(filePath).replace(/'/g, `'\\''`)}'`;
   }
-  return filePath;
+  return String(filePath);
 }
 
 function isTokenprofHook(entry) {
@@ -35,14 +38,23 @@ function isTokenprofHook(entry) {
   return cmd.includes(TOKENPROF_MARKER);
 }
 
-function makeTokenprofHooks(baseCommand) {
-  // baseCommand is e.g. "tokenprof hook" or "node /abs/bin/tokenprof.js hook"
-  // Each event appends the event name as an argument.
+/**
+ * Build per-event hook entries.
+ * baseCommand is e.g. "tokenprof hook" or "<node> <bin> hook".
+ * When root is set, appends ` --root <quoted-root>` so multi-root
+ * Cursor windows always write into the repo that ran `init`.
+ */
+function makeTokenprofHooks(baseCommand, options = {}) {
+  const rootSuffix =
+    options.root != null && String(options.root).trim()
+      ? ` --root ${shellQuote(path.resolve(String(options.root).trim()))}`
+      : '';
+
   const hooks = {};
   for (const event of HOOK_EVENTS) {
     hooks[event] = [
       {
-        command: `${baseCommand} ${event}`,
+        command: `${baseCommand} ${event}${rootSuffix}`,
       },
     ];
   }
@@ -74,10 +86,11 @@ function writeHooksJson(workspaceRoot, data) {
  * Merge tokenprof hooks into existing hooks.json, preserving other hooks.
  */
 function installHooks(workspaceRoot, options = {}) {
+  const root = path.resolve(workspaceRoot);
   const baseCommand = buildHookCommand(options);
-  const tokenprofHooks = makeTokenprofHooks(baseCommand);
+  const tokenprofHooks = makeTokenprofHooks(baseCommand, { root });
 
-  let existing = readHooksJson(workspaceRoot);
+  let existing = readHooksJson(root);
   if (!existing || typeof existing !== 'object') {
     existing = { version: 1, hooks: {} };
   }
@@ -94,13 +107,14 @@ function installHooks(workspaceRoot, options = {}) {
     existing.hooks[event] = [...current, ...tokenprofHooks[event]];
   }
 
-  const file = writeHooksJson(workspaceRoot, existing);
-  return { file, command: baseCommand, events: HOOK_EVENTS };
+  const file = writeHooksJson(root, existing);
+  return { file, command: baseCommand, events: HOOK_EVENTS, root };
 }
 
 /**
  * Remove only tokenprof hooks; leave other hooks intact.
- * If hooks object becomes empty of all entries, keep structure.
+ * Detects both legacy (`tokenprof hook <event>`) and new
+ * (`… hook <event> --root <dir>`) command shapes via the tokenprof marker.
  */
 function uninstallHooks(workspaceRoot) {
   const existing = readHooksJson(workspaceRoot);
@@ -135,6 +149,7 @@ module.exports = {
   TOKENPROF_MARKER,
   hooksJsonPath,
   buildHookCommand,
+  shellQuote,
   isTokenprofHook,
   makeTokenprofHooks,
   readHooksJson,
