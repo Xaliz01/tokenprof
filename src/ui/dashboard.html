@@ -595,16 +595,21 @@
     return html;
   }
 
+  /** Match CLI/Markdown impact cells: est. ~1.93M / est. ~$1.5524 (exact count in title). */
   function formatImpact(impact) {
     if (!impact) return '—';
     var parts = [];
-    if (impact.est_total_tokens != null) {
-      parts.push('est. ~' + Math.round(impact.est_total_tokens) + ' tokens');
-    } else if (impact.est_replay_tokens != null) {
-      parts.push('est. ~' + Math.round(impact.est_replay_tokens) + ' tokens');
+    var tokens = impact.est_total_tokens != null
+      ? impact.est_total_tokens
+      : impact.est_replay_tokens;
+    if (tokens != null) {
+      var n = Math.round(Number(tokens) || 0);
+      parts.push(
+        '<span ' + tokenTip(n) + '>est. ~' + escapeHtml(formatCompactTokens(n)) + '</span>'
+      );
     }
-    if (impact.est_cost_fmt) parts.push('est. ~' + impact.est_cost_fmt);
-    else if (impact.est_cost != null) parts.push('est. ~' + formatCost(impact.est_cost));
+    if (impact.est_cost_fmt) parts.push('est. ~' + escapeHtml(String(impact.est_cost_fmt)));
+    else if (impact.est_cost != null) parts.push('est. ~' + escapeHtml(formatCost(impact.est_cost)));
     return parts.length ? parts.join(' / ') : '—';
   }
 
@@ -784,7 +789,7 @@
       return '<div class="signal-card">' +
         '<div class="badge ' + escapeHtml(sev) + '">' + escapeHtml(sev) + '</div>' +
         '<div class="signal-msg">' + escapeHtml(s.message || s.type || '') + '</div>' +
-        '<div class="signal-impact">' + escapeHtml(formatImpact(s.impact)) + '</div>' +
+        '<div class="signal-impact">' + formatImpact(s.impact) + '</div>' +
         '</div>';
     }).join('');
     return '<div class="panel"><div class="panel-header">Waste &amp; Loop Signals</div><div class="panel-body">' +
@@ -799,7 +804,7 @@
         '<td class="mono">' + escapeHtml(String(f.read_count || 0)) + '</td>' +
         '<td class="mono">' + escapeHtml(String(f.full_reads || 0)) + '/' +
         escapeHtml(String(f.sliced_reads || 0)) + '</td>' +
-        '<td class="mono">' + escapeHtml(formatImpact(f.impact)) + '</td>' +
+        '<td class="mono">' + formatImpact(f.impact) + '</td>' +
         '</tr>';
     }).join('');
     return '<div class="panel"><div class="panel-header">Top Re-read Files</div><div class="panel-body" style="overflow:auto">' +
@@ -814,7 +819,7 @@
         '<td class="mono">' + escapeHtml(String(s.run_count || 0)) + '</td>' +
         '<td class="mono">' + escapeHtml(String(s.max_output_chars || 0)) +
         (s.max_output_kb != null ? ' (' + escapeHtml(String(s.max_output_kb)) + 'KB)' : '') + '</td>' +
-        '<td class="mono">' + escapeHtml(formatImpact(s.impact)) + '</td>' +
+        '<td class="mono">' + formatImpact(s.impact) + '</td>' +
         '</tr>';
     }).join('');
     return '<div class="panel"><div class="panel-header">Top Verbose Shell Commands</div><div class="panel-body" style="overflow:auto">' +
@@ -954,7 +959,7 @@
         '<div class="advise-title">' + escapeHtml(b.title || '') + '</div>' +
         '<div class="advise-evidence"><strong>Evidence:</strong> ' + escapeHtml(b.evidence || '') + '</div>' +
         '<div class="advise-try"><strong>Try next:</strong> ' + escapeHtml(b.experiment || '') + '</div>' +
-        (b.impact ? '<div class="signal-impact">' + escapeHtml(formatImpact(b.impact)) + '</div>' : '') +
+        (b.impact ? '<div class="signal-impact">' + formatImpact(b.impact) + '</div>' : '') +
         '</div>';
     }).join('') || '<div class="status-line">No bottlenecks detected</div>';
   }

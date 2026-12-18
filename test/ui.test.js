@@ -2,6 +2,7 @@
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const {
@@ -41,6 +42,25 @@ describe('formatCompactTokens / formatTokenSummary', () => {
     assert.equal(formatCompactTokens(37_888), '37.9k');
     assert.equal(formatCompactTokens(20_000), '20.0k');
     assert.equal(formatCompactTokens(420), '420');
+  });
+
+  it('formats large waste impact token counts for UI (1.93M, 458k)', () => {
+    // Matches dashboard formatImpact / CLI formatImpactCell compact display.
+    assert.equal(formatCompactTokens(1_931_916), '1.93M');
+    assert.equal(formatCompactTokens(458_352), '458k');
+    assert.equal(formatCompactTokens(151_000), '151k');
+  });
+
+  it('dashboard formatImpact uses compact tokens (not raw integers)', () => {
+    const html = fs.readFileSync(
+      path.join(__dirname, '../src/ui/dashboard.html'),
+      'utf8'
+    );
+    const impactFn = html.match(/function formatImpact\(impact\) \{[\s\S]*?\n  \}/);
+    assert.ok(impactFn, 'formatImpact helper present in dashboard.html');
+    assert.match(impactFn[0], /formatCompactTokens/);
+    assert.doesNotMatch(impactFn[0], /Math\.round\(impact\.est_total_tokens\) \+ ' tokens'/);
+    assert.match(impactFn[0], /tokenTip/);
   });
 
   it('builds scannable inspect token summary (cache write only when > 0)', () => {
