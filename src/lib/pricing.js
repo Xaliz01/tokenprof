@@ -144,8 +144,10 @@ function roundMoney(value) {
 
 function formatCost(usd) {
   if (usd == null || Number.isNaN(usd)) return '$0.000000';
-  if (usd < 0.01) return `$${usd.toFixed(6)}`;
-  return `$${usd.toFixed(4)}`;
+  const sign = usd < 0 ? '-' : '';
+  const abs = Math.abs(usd);
+  if (abs < 0.01) return `${sign}$${abs.toFixed(6)}`;
+  return `${sign}$${abs.toFixed(4)}`;
 }
 
 module.exports = {

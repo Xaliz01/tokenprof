@@ -7,6 +7,7 @@ const { reportCommand } = require('./commands/report');
 const { inspectCommand } = require('./commands/inspect');
 const { compareCommand } = require('./commands/compare');
 const { adviseCommand } = require('./commands/advise');
+const { optimizeCommand } = require('./commands/optimize');
 const { uiCommand } = require('./commands/ui');
 
 const USAGE = `tokenprof — local-first token profiler for AI coding agents
@@ -18,6 +19,7 @@ Usage:
   tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]
   tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
   tokenprof hook <event> [--root <dir>]   (invoked by agent hooks; reads JSON on stdin)
 
@@ -26,6 +28,8 @@ Options:
   --command <cmd>  Custom hook invocation command (overrides --local)
   --root <dir>     Explicit workspace root for hook ingestion (embedded by init)
   --last N         Number of recent sessions (default: 10)
+  --session <id>   optimize: target one session (id or prefix); else uses --last
+  --copy           optimize: copy the prompt to the system clipboard
   --redact         Anonymize paths, greps, and shell commands for safe sharing
   --md             Markdown output
   --json           JSON output
@@ -74,6 +78,8 @@ async function run(argv) {
     }
     case 'advise':
       return adviseCommand(parseArgs(rest));
+    case 'optimize':
+      return optimizeCommand(parseArgs(rest, { positional: ['sessionId'] }));
     case 'ui':
       return uiCommand(parseArgs(rest));
     default:
@@ -94,8 +100,10 @@ function parseArgs(argv, options = {}) {
     md: false,
     json: false,
     noOpen: false,
+    copy: false,
     last: 10,
     command: null,
+    session: null,
     out: null,
     port: null,
     file: null,
@@ -165,7 +173,8 @@ function needsValue(key) {
     key === 'adapter' ||
     key === 'root' ||
     key === 'port' ||
-    key === 'file'
+    key === 'file' ||
+    key === 'session'
   );
 }
 
@@ -183,6 +192,9 @@ function assignFlag(result, key, value) {
     case 'json':
       result.json = Boolean(value);
       break;
+    case 'copy':
+      result.copy = Boolean(value);
+      break;
     case 'no-open':
       result.noOpen = Boolean(value);
       break;
@@ -191,6 +203,9 @@ function assignFlag(result, key, value) {
       if (Number.isNaN(result.last) || result.last < 0) {
         throw new Error(`Invalid --last value: ${value}`);
       }
+      break;
+    case 'session':
+      result.session = String(value);
       break;
     case 'command':
       result.command = String(value);

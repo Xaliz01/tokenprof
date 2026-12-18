@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { buildUiData } = require('../lib/ui-data');
+const { buildOptimizeData } = require('../lib/optimize');
 
 const DEFAULT_PORT = 4173;
 const HOST = '127.0.0.1';
@@ -113,6 +114,37 @@ function createUiServer(options = {}) {
           return;
         }
         sendJson(res, 200, payload);
+        return;
+      }
+
+      if (pathname === '/api/optimize') {
+        const requestRedact =
+          query.redact === '1' || query.redact === 'true' || query.redact === 'yes';
+        try {
+          const payload = buildOptimizeData({
+            ...dataOptions,
+            session: query.session || null,
+            redact: redactLocked,
+            requestRedact: redactLocked ? true : requestRedact,
+          });
+          if (method === 'HEAD') {
+            const body = JSON.stringify(payload);
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'Content-Length': Buffer.byteLength(body),
+            });
+            res.end();
+            return;
+          }
+          sendJson(res, 200, payload);
+        } catch (err) {
+          const code = err && err.code;
+          const status = code === 'SESSION_NOT_FOUND' || code === 'AMBIGUOUS_SESSION' ? 404 : 500;
+          sendJson(res, status, {
+            error: err && err.message ? err.message : String(err),
+          });
+        }
         return;
       }
 
