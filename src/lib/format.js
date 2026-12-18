@@ -139,7 +139,10 @@ function formatInspect(analysis, options = {}) {
   lines.push(bullet(`Estimated cost: ${analysis.estimated_cost_fmt}`));
   lines.push(
     bullet(
-      `Tokens: in=${analysis.metrics.input_tokens} cache_read=${analysis.metrics.cache_read_input_tokens} cache_write=${analysis.metrics.cache_creation_input_tokens} out=${analysis.metrics.output_tokens}`
+      `Tokens: in=${analysis.metrics.input_tokens} uncached=${analysis.metrics.uncached_input_tokens ?? analysis.metrics.input_tokens} cache_read=${analysis.metrics.cache_read_input_tokens} cache_write=${analysis.metrics.cache_creation_input_tokens} out=${analysis.metrics.output_tokens}` +
+        (analysis.metrics.cache_read_share_pct != null
+          ? ` (cache-hit ${analysis.metrics.cache_read_share_pct}%)`
+          : '')
     )
   );
   lines.push(bullet(`Tool calls: ${analysis.total_tool_calls}`));
@@ -168,8 +171,9 @@ function formatInspect(analysis, options = {}) {
       String(f.full_reads),
       String(f.sliced_reads),
       f.repeated ? 'yes' : 'no',
+      formatImpactCell(f.impact),
     ]);
-    const headers = ['Path', 'Reads', 'Full', 'Sliced', 'Repeated'];
+    const headers = ['Path', 'Reads', 'Full', 'Sliced', 'Repeated', 'Est. impact'];
     lines.push(options.md ? mdTable(headers, rows) : terminalTable(headers, rows));
   }
 
@@ -180,8 +184,9 @@ function formatInspect(analysis, options = {}) {
       String(s.run_count),
       `${s.max_output_chars} (${s.max_output_kb}KB)`,
       (s.exit_codes || []).join(',') || '-',
+      formatImpactCell(s.impact),
     ]);
-    const headers = ['Command', 'Runs', 'Max output', 'Exit'];
+    const headers = ['Command', 'Runs', 'Max output', 'Exit', 'Est. impact'];
     lines.push(options.md ? mdTable(headers, rows) : terminalTable(headers, rows));
   }
 
@@ -290,6 +295,21 @@ function truncate(s, n) {
   return str.slice(0, n - 1) + '…';
 }
 
+function formatImpactCell(impact) {
+  if (!impact || impact.est_cost == null) return '-';
+  const tokens = impact.est_total_tokens ?? impact.injected_tokens;
+  if (tokens == null) return '-';
+  return `est. ~${formatCompactTokens(tokens)} / est. ~${impact.est_cost_fmt || impact.est_cost}`;
+}
+
+function formatCompactTokens(n) {
+  const v = Math.round(Number(n) || 0);
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 10_000) return `${Math.round(v / 1000)}k`;
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+  return String(v);
+}
+
 function formatDelta(raw, display) {
   if (typeof display === 'string' && display.startsWith('$')) {
     const n = Number(raw) || 0;
@@ -309,4 +329,5 @@ module.exports = {
   formatAdvise,
   shortId,
   formatTs,
+  formatImpactCell,
 };

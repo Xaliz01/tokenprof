@@ -1,6 +1,16 @@
 'use strict';
 
-const { estimateCost, formatCost } = require('./pricing');
+const { estimateCost, formatCost, cacheReadSharePercent, resolveBillableTokens } = require('./pricing');
+const { toRepoRelativePath } = require('./workspace');
+const {
+  charsToTokens,
+  resolveLocalFileChars,
+  recordedReadChars,
+  estimateContextReplayImpact,
+  estimateRereadImpact,
+  formatImpactSuffix,
+  impactSortKey,
+} = require('./waste-impact');
 
 const WRITE_TOOLS = new Set(['write', 'edit', 'strreplace', 'applypatch', 'editnotebook', 'delete']);
 const READ_TOOLS = new Set(['read', 'readfile', 'read_file']);
@@ -55,6 +65,11 @@ function formatDuration(ms) {
   return `${hr}h ${min % 60}m`;
 }
 
+function displayPath(filePath, workspaceRoot) {
+  if (!filePath) return filePath;
+  return toRepoRelativePath(filePath, workspaceRoot);
+}
+
 /**
  * Aggregate token metrics from stop events (and any event carrying metrics).
  */
@@ -78,11 +93,20 @@ function collectTokenMetrics(session) {
     totals.cache_creation_input_tokens += Number(m.cache_creation_input_tokens) || 0;
   }
 
+  const billed = resolveBillableTokens(totals);
   const cost = estimateCost(totals, model);
-  return { ...totals, estimated_cost: cost, model };
+  return {
+    ...totals,
+    uncached_input_tokens: billed.uncached_input_tokens,
+    input_inclusive_of_cache: billed.input_inclusive_of_cache,
+    cache_read_share_pct: cacheReadSharePercent(totals),
+    estimated_cost: cost,
+    model,
+  };
 }
 
-function analyzeSession(session) {
+function analyzeSession(session, options = {}) {
+  const workspaceRoot = options.workspaceRoot || session.workspace_root || null;
   const tools = {};
   const reads = new Map(); // key: path|offset|limit
   const writes = new Map();
@@ -93,10 +117,6 @@ function analyzeSession(session) {
   let explorationBefore = 0;
   let explorationAfter = 0;
   let totalToolCalls = 0;
-
-  const toolEvents = session.events.filter(
-    (e) => e.type === 'tool' || e.type === 'shell' || e.tool || e.event === 'postToolUse' || e.event === 'afterShellExecution'
-  );
 
   let idx = 0;
   for (const event of session.events) {
@@ -124,24 +144,36 @@ function analyzeSession(session) {
       else explorationAfter += 1;
     }
 
+    const callIndex = idx;
+
     if (category === 'Read') {
-      const filePath = event.path || event.file_path || event.file || '';
+      const rawPath = event.path || event.file_path || event.file || '';
+      const filePath = displayPath(rawPath, workspaceRoot) || rawPath;
       const offset = event.offset ?? event.slice?.offset ?? null;
       const limit = event.limit ?? event.slice?.limit ?? null;
       const key = `${filePath}|${offset}|${limit}`;
+      const recordedChars = recordedReadChars(event);
       const entry = reads.get(key) || {
         path: filePath,
+        raw_path: rawPath,
         offset,
         limit,
         count: 0,
         full: offset == null && limit == null,
+        call_indexes: [],
+        chars: null,
       };
       entry.count += 1;
+      entry.call_indexes.push(callIndex);
+      if (recordedChars != null) {
+        entry.chars = Math.max(entry.chars || 0, recordedChars);
+      }
       reads.set(key, entry);
     }
 
     if (isExecutionTool(category)) {
-      const filePath = event.path || event.file_path || event.file || '';
+      const rawPath = event.path || event.file_path || event.file || '';
+      const filePath = displayPath(rawPath, workspaceRoot) || rawPath;
       if (filePath) {
         writes.set(filePath, (writes.get(filePath) || 0) + 1);
       }
@@ -150,28 +182,51 @@ function analyzeSession(session) {
     if (category === 'Grep') {
       greps.push({
         pattern: event.pattern || event.query || '',
-        path: event.path || event.glob || null,
+        path: displayPath(event.path || event.glob || null, workspaceRoot),
       });
     }
 
     if (category === 'Shell' || isShell) {
       const stdout = event.stdout_chars ?? event.stdout_size ?? 0;
       const stderr = event.stderr_chars ?? event.stderr_size ?? 0;
+      const outputChars = (Number(stdout) || 0) + (Number(stderr) || 0);
       shells.push({
         command: event.command || event.cmd || '',
         exit_code: event.exit_code ?? event.exitCode ?? null,
         stdout_chars: Number(stdout) || 0,
         stderr_chars: Number(stderr) || 0,
-        output_chars: (Number(stdout) || 0) + (Number(stderr) || 0),
+        output_chars: outputChars,
+        call_index: callIndex,
       });
     }
 
     idx += 1;
   }
 
-  // Aggregate reads by path
+  // Fill remaining steps now that total is known.
+  for (const s of shells) {
+    s.remaining_steps = Math.max(0, totalToolCalls - s.call_index - 1);
+  }
+  for (const entry of reads.values()) {
+    entry.remaining_steps_after_first_extra =
+      entry.call_indexes.length >= 2
+        ? Math.max(0, totalToolCalls - entry.call_indexes[1] - 1)
+        : 0;
+  }
+
+  const metrics = collectTokenMetrics(session);
+  const model = metrics.model || (session.models && session.models[0]) || null;
+
+  // Aggregate reads by path + attach size/impact estimates when available.
   const fileReads = new Map();
   for (const entry of reads.values()) {
+    let chars = entry.chars;
+    if (chars == null) {
+      chars = resolveLocalFileChars(entry.raw_path || entry.path, workspaceRoot, {
+        offset: entry.full ? null : entry.offset,
+        limit: entry.full ? null : entry.limit,
+      });
+    }
     const fr = fileReads.get(entry.path) || {
       path: entry.path,
       read_count: 0,
@@ -179,21 +234,45 @@ function analyzeSession(session) {
       sliced_reads: 0,
       repeated: false,
       slices: [],
+      chars: null,
+      file_tokens: null,
+      remaining_steps_after_first_extra: 0,
+      impact: null,
     };
     fr.read_count += entry.count;
     if (entry.full) fr.full_reads += entry.count;
     else fr.sliced_reads += entry.count;
     if (entry.count > 1) fr.repeated = true;
     fr.slices.push(entry);
+    if (chars != null) {
+      fr.chars = Math.max(fr.chars || 0, chars);
+    }
+    fr.remaining_steps_after_first_extra = Math.max(
+      fr.remaining_steps_after_first_extra,
+      entry.remaining_steps_after_first_extra || 0
+    );
     fileReads.set(entry.path, fr);
   }
 
   for (const fr of fileReads.values()) {
     if (fr.read_count > 1) fr.repeated = true;
+    if (fr.chars != null && fr.chars > 0) {
+      fr.file_tokens = charsToTokens(fr.chars);
+      fr.impact = estimateRereadImpact({
+        readCount: fr.read_count,
+        fileTokens: fr.file_tokens,
+        remainingStepsAfterFirstExtra: fr.remaining_steps_after_first_extra,
+        model,
+      });
+    }
   }
 
   const hottestFiles = [...fileReads.values()]
-    .sort((a, b) => b.read_count - a.read_count)
+    .sort((a, b) => {
+      const impactDelta = impactSortKey(b.impact) - impactSortKey(a.impact);
+      if (impactDelta !== 0) return impactDelta;
+      return b.read_count - a.read_count;
+    })
     .slice(0, 10)
     .map((f) => ({
       path: f.path,
@@ -201,28 +280,49 @@ function analyzeSession(session) {
       full_reads: f.full_reads,
       sliced_reads: f.sliced_reads,
       repeated: f.repeated,
+      file_chars: f.chars,
+      file_tokens: f.file_tokens,
+      impact: f.impact,
     }));
 
-  // Aggregate shell by command
-  const shellAgg = new Map();
+  // Per-call shell impacts, then aggregate by command.
+  const shellImpactsByCommand = new Map();
   for (const s of shells) {
+    let impact = null;
+    if (s.output_chars > 0) {
+      impact = estimateContextReplayImpact({
+        injectedTokens: charsToTokens(s.output_chars),
+        remainingSteps: s.remaining_steps,
+        model,
+      });
+    }
     const key = s.command;
-    const cur = shellAgg.get(key) || {
+    const cur = shellImpactsByCommand.get(key) || {
       command: key,
       run_count: 0,
       total_output_chars: 0,
       max_output_chars: 0,
       exit_codes: [],
+      impact: null,
+      call_impacts: [],
     };
     cur.run_count += 1;
     cur.total_output_chars += s.output_chars;
     cur.max_output_chars = Math.max(cur.max_output_chars, s.output_chars);
     if (s.exit_code != null) cur.exit_codes.push(s.exit_code);
-    shellAgg.set(key, cur);
+    if (impact) {
+      cur.call_impacts.push(impact);
+      cur.impact = mergeImpacts(cur.impact, impact);
+    }
+    shellImpactsByCommand.set(key, cur);
   }
 
-  const verboseShell = [...shellAgg.values()]
-    .sort((a, b) => b.max_output_chars - a.max_output_chars)
+  const verboseShell = [...shellImpactsByCommand.values()]
+    .sort((a, b) => {
+      const impactDelta = impactSortKey(b.impact) - impactSortKey(a.impact);
+      if (impactDelta !== 0) return impactDelta;
+      return b.max_output_chars - a.max_output_chars;
+    })
     .slice(0, 10)
     .map((s) => ({
       command: s.command,
@@ -231,6 +331,7 @@ function analyzeSession(session) {
       max_output_kb: Math.round((s.max_output_chars / 1024) * 10) / 10,
       total_output_chars: s.total_output_chars,
       exit_codes: [...new Set(s.exit_codes)],
+      impact: s.impact,
     }));
 
   const explorationTotal = explorationBefore + explorationAfter;
@@ -248,7 +349,6 @@ function analyzeSession(session) {
     tools,
   });
 
-  const metrics = collectTokenMetrics(session);
   const dur = durationMs(session);
 
   return {
@@ -282,26 +382,52 @@ function analyzeSession(session) {
   };
 }
 
+function mergeImpacts(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const injected = (a.injected_tokens || 0) + (b.injected_tokens || 0);
+  const replay = (a.est_replay_tokens || 0) + (b.est_replay_tokens || 0);
+  const cost = roundMoneySum((a.est_cost || 0) + (b.est_cost || 0));
+  return {
+    injected_tokens: injected,
+    remaining_steps: Math.max(a.remaining_steps || 0, b.remaining_steps || 0),
+    est_replay_tokens: replay,
+    est_total_tokens: injected + replay,
+    est_cost: cost,
+    est_cost_fmt: formatCost(cost),
+    note: a.note || b.note,
+  };
+}
+
+function roundMoneySum(value) {
+  return Math.round(value * 1e6) / 1e6;
+}
+
 function detectWasteSignals(ctx) {
   const signals = [];
 
   const repeatedReads = ctx.hottestFiles.filter((f) => f.repeated || f.read_count >= 3);
   if (repeatedReads.length) {
+    const top = repeatedReads[0];
+    const impact = sumImpacts(repeatedReads.map((f) => f.impact).filter(Boolean));
     signals.push({
       type: 'repeated_reads',
-      severity: repeatedReads[0].read_count >= 5 ? 'high' : 'medium',
-      message: `${repeatedReads.length} file(s) re-read multiple times (top: ${repeatedReads[0].path} ×${repeatedReads[0].read_count})`,
+      severity: top.read_count >= 5 ? 'high' : 'medium',
+      message: `${repeatedReads.length} file(s) re-read multiple times (top: ${top.path} ×${top.read_count})${formatImpactSuffix(impact)}`,
       files: repeatedReads.slice(0, 5).map((f) => f.path),
+      impact: impact || undefined,
     });
   }
 
   const largeShell = ctx.verboseShell.filter((s) => s.max_output_chars >= 5000);
   if (largeShell.length) {
+    const impact = sumImpacts(largeShell.map((s) => s.impact).filter(Boolean));
     signals.push({
       type: 'large_shell_output',
       severity: largeShell[0].max_output_chars >= 50000 ? 'high' : 'medium',
-      message: `${largeShell.length} shell command(s) inject ≥5KB into context (max ${largeShell[0].max_output_kb}KB)`,
+      message: `${largeShell.length} shell command(s) inject ≥5KB into context (max ${largeShell[0].max_output_kb}KB)${formatImpactSuffix(impact)}`,
       commands: largeShell.slice(0, 5).map((s) => s.command),
+      impact: impact || undefined,
     });
   }
 
@@ -334,7 +460,13 @@ function detectWasteSignals(ctx) {
     });
   }
 
+  signals.sort((a, b) => impactSortKey(b.impact) - impactSortKey(a.impact));
   return signals;
+}
+
+function sumImpacts(impacts) {
+  if (!impacts.length) return null;
+  return impacts.reduce((acc, cur) => mergeImpacts(acc, cur), null);
 }
 
 function summarizeForReport(analysis) {
@@ -347,7 +479,9 @@ function summarizeForReport(analysis) {
     estimated_cost: analysis.estimated_cost,
     estimated_cost_fmt: analysis.estimated_cost_fmt,
     input_tokens: analysis.metrics.input_tokens,
+    uncached_input_tokens: analysis.metrics.uncached_input_tokens,
     cache_read_input_tokens: analysis.metrics.cache_read_input_tokens,
+    cache_read_share_pct: analysis.metrics.cache_read_share_pct,
     output_tokens: analysis.metrics.output_tokens,
     total_tool_calls: analysis.total_tool_calls,
     tools: analysis.tools,
@@ -359,7 +493,9 @@ function compareSessions(a, b) {
   const fields = [
     { key: 'estimated_cost', label: 'Estimated cost (USD)', fmt: (v) => formatCost(v) },
     { key: 'input_tokens', label: 'Input tokens', path: 'metrics.input_tokens' },
+    { key: 'uncached_input', label: 'Uncached input tokens', path: 'metrics.uncached_input_tokens' },
     { key: 'cache_read', label: 'Cache-read tokens', path: 'metrics.cache_read_input_tokens' },
+    { key: 'cache_share', label: 'Cache-read share %', path: 'metrics.cache_read_share_pct' },
     { key: 'output_tokens', label: 'Output tokens', path: 'metrics.output_tokens' },
     { key: 'total_tool_calls', label: 'Total tool calls' },
     { key: 'reads', label: 'Read calls', path: 'tools.Read' },
@@ -415,10 +551,12 @@ function adviseFromSessions(analyses) {
     explorationBefore: 0,
     largeShellSessions: 0,
     maxShell: 0,
+    shellImpact: null,
     repeatedReadFiles: new Map(),
     cacheReadShare: 0,
     totalCost: 0,
     totalInput: 0,
+    totalUncached: 0,
     totalCacheRead: 0,
     totalCalls: 0,
     grepTotal: 0,
@@ -430,6 +568,7 @@ function adviseFromSessions(analyses) {
     totals.explorationBefore += a.exploration.before_first_write || 0;
     totals.totalCost += a.estimated_cost || 0;
     totals.totalInput += a.metrics.input_tokens || 0;
+    totals.totalUncached += a.metrics.uncached_input_tokens || 0;
     totals.totalCacheRead += a.metrics.cache_read_input_tokens || 0;
     totals.totalCalls += a.total_tool_calls || 0;
     totals.grepTotal += a.grep_count || 0;
@@ -437,21 +576,33 @@ function adviseFromSessions(analyses) {
     if (a.largest_shell_output >= 5000) {
       totals.largeShellSessions += 1;
       totals.maxShell = Math.max(totals.maxShell, a.largest_shell_output);
+      for (const sh of a.verbose_shell || []) {
+        if (sh.max_output_chars >= 5000 && sh.impact) {
+          totals.shellImpact = mergeImpacts(totals.shellImpact, sh.impact);
+        }
+      }
     }
     for (const f of a.hottest_files) {
       if (f.read_count >= 2) {
-        const cur = totals.repeatedReadFiles.get(f.path) || { path: f.path, sessions: 0, reads: 0 };
+        const cur = totals.repeatedReadFiles.get(f.path) || {
+          path: f.path,
+          sessions: 0,
+          reads: 0,
+          impact: null,
+        };
         cur.sessions += 1;
         cur.reads += f.read_count;
+        if (f.impact) cur.impact = mergeImpacts(cur.impact, f.impact);
         totals.repeatedReadFiles.set(f.path, cur);
       }
     }
   }
 
   const avgExplorationPct = Math.round((totals.explorationBeforePct / n) * 10) / 10;
+  // True cache-hit rate from per-session billable splits (handles inclusive Cursor input).
   const cacheShare =
-    totals.totalInput + totals.totalCacheRead > 0
-      ? Math.round((totals.totalCacheRead / (totals.totalInput + totals.totalCacheRead)) * 1000) / 10
+    totals.totalUncached + totals.totalCacheRead > 0
+      ? Math.round((totals.totalCacheRead / (totals.totalUncached + totals.totalCacheRead)) * 1000) / 10
       : 0;
 
   const candidates = [];
@@ -459,6 +610,7 @@ function adviseFromSessions(analyses) {
   if (avgExplorationPct >= 55) {
     candidates.push({
       score: avgExplorationPct,
+      impact: null,
       title: 'Heavy pre-write exploration',
       evidence: `Across ${n} session(s), ${avgExplorationPct}% of Read/Grep calls happened before the first Write (avg ${Math.round(totals.explorationBefore / n)} exploration calls).`,
       experiment:
@@ -469,8 +621,9 @@ function adviseFromSessions(analyses) {
   if (totals.largeShellSessions >= Math.max(1, Math.ceil(n * 0.3))) {
     candidates.push({
       score: 50 + totals.maxShell / 1000,
+      impact: totals.shellImpact,
       title: 'Noisy shell output flooding context',
-      evidence: `${totals.largeShellSessions}/${n} session(s) had shell outputs ≥5KB (largest ${Math.round(totals.maxShell / 1024)}KB).`,
+      evidence: `${totals.largeShellSessions}/${n} session(s) had shell outputs ≥5KB (largest ${Math.round(totals.maxShell / 1024)}KB)${formatImpactSuffix(totals.shellImpact)}.`,
       experiment:
         'Pipe shell commands through filters (`| tail`, `| rg`, `--quiet`) or write outputs to files and Read slices instead of dumping full logs into the agent context.',
     });
@@ -478,14 +631,19 @@ function adviseFromSessions(analyses) {
 
   const hotFiles = [...totals.repeatedReadFiles.values()]
     .filter((f) => f.sessions >= 2 || f.reads >= 5)
-    .sort((a, b) => b.reads - a.reads);
+    .sort((a, b) => {
+      const impactDelta = impactSortKey(b.impact) - impactSortKey(a.impact);
+      if (impactDelta !== 0) return impactDelta;
+      return b.reads - a.reads;
+    });
 
   if (hotFiles.length) {
     const top = hotFiles[0];
     candidates.push({
       score: 40 + top.reads,
+      impact: top.impact,
       title: 'Hot files repeatedly re-read',
-      evidence: `"${top.path}" was read ${top.reads} times across ${top.sessions} session(s). ${hotFiles.length} hot file(s) detected.`,
+      evidence: `"${top.path}" was read ${top.reads} times across ${top.sessions} session(s). ${hotFiles.length} hot file(s) detected${formatImpactSuffix(top.impact)}.`,
       experiment:
         'Keep a short working notes file the agent can append to, or ask it to Read with offset/limit once and reuse that context instead of full-file re-reads.',
     });
@@ -494,8 +652,9 @@ function adviseFromSessions(analyses) {
   if (cacheShare >= 40) {
     candidates.push({
       score: cacheShare,
+      impact: null,
       title: 'High cache-read share of token spend',
-      evidence: `Cache-read tokens are ${cacheShare}% of (input + cache-read) across ${n} session(s); estimated spend ${formatCost(totals.totalCost)}.`,
+      evidence: `Cache-hit rate is ${cacheShare}% of prompt tokens (cache-read / (uncached + cache-read)) across ${n} session(s); estimated spend ${formatCost(totals.totalCost)}.`,
       experiment:
         'Shorter sessions with clearer goals reduce turn count and cache churn. Compare a single focused session vs a long exploratory one with `tokenprof compare`.',
     });
@@ -504,6 +663,7 @@ function adviseFromSessions(analyses) {
   if (totals.highGrepSessions >= Math.max(1, Math.ceil(n * 0.3))) {
     candidates.push({
       score: 30 + totals.grepTotal / n,
+      impact: null,
       title: 'Search-heavy sessions',
       evidence: `${totals.highGrepSessions}/${n} session(s) ran ≥15 Greps (avg ${Math.round(totals.grepTotal / n)} Greps/session).`,
       experiment:
@@ -511,12 +671,17 @@ function adviseFromSessions(analyses) {
     });
   }
 
-  candidates.sort((a, b) => b.score - a.score);
-  const bottlenecks = candidates.slice(0, 4).map(({ title, evidence, experiment }, i) => ({
+  candidates.sort((a, b) => {
+    const impactDelta = impactSortKey(b.impact) - impactSortKey(a.impact);
+    if (impactDelta !== 0) return impactDelta;
+    return b.score - a.score;
+  });
+  const bottlenecks = candidates.slice(0, 4).map(({ title, evidence, experiment, impact }, i) => ({
     rank: i + 1,
     title,
     evidence,
     experiment,
+    ...(impact ? { impact } : {}),
   }));
 
   if (!bottlenecks.length) {
@@ -532,6 +697,7 @@ function adviseFromSessions(analyses) {
   return {
     sessions_analyzed: n,
     total_estimated_cost: totals.totalCost,
+    cache_read_share_pct: cacheShare,
     bottlenecks,
   };
 }

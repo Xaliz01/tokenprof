@@ -66,6 +66,7 @@ function sampleSessionEvents(overrides = {}) {
       model,
       tool: 'Read',
       path: 'packages/acme-core/src/widget.ts',
+      content_chars: 4000,
     },
     {
       adapter: 'cursor',
@@ -78,6 +79,7 @@ function sampleSessionEvents(overrides = {}) {
       path: 'packages/acme-core/src/widget.ts',
       offset: 1,
       limit: 40,
+      content_chars: 800,
     },
     {
       adapter: 'cursor',
@@ -88,6 +90,7 @@ function sampleSessionEvents(overrides = {}) {
       model,
       tool: 'Read',
       path: 'packages/acme-core/src/widget.ts',
+      content_chars: 4000,
     },
     {
       adapter: 'cursor',
@@ -156,6 +159,7 @@ function sampleSessionEvents(overrides = {}) {
       model,
       models: [model],
       metrics: {
+        // Additive-style counters (cache_read > input) — legacy / separate reporting.
         input_tokens: 20000,
         output_tokens: 3000,
         cache_read_input_tokens: 80000,
@@ -212,6 +216,7 @@ function sampleSessionB() {
       model,
       models: [model],
       metrics: {
+        // Cursor-style inclusive input (input >= cache_read): uncached = 2500.
         input_tokens: 5000,
         output_tokens: 1200,
         cache_read_input_tokens: 2000,

@@ -297,6 +297,44 @@ function sessionsPath(workspaceRoot) {
   return path.join(tokenprofDir(workspaceRoot), 'sessions.jsonl');
 }
 
+/**
+ * Format a file path for CLI display.
+ * Paths inside the workspace root become repo-relative (posix separators).
+ * Paths outside the root are left unchanged (still absolute / as recorded).
+ */
+function toRepoRelativePath(filePath, workspaceRoot) {
+  if (filePath == null || typeof filePath !== 'string') return filePath;
+  if (!filePath) return filePath;
+  if (!workspaceRoot) return normalizeDisplaySeparators(filePath);
+
+  const trimmed = filePath.trim();
+  if (!trimmed) return filePath;
+
+  if (!path.isAbsolute(trimmed)) {
+    return normalizeDisplaySeparators(trimmed.replace(/^\.[/\\]/, ''));
+  }
+
+  let root;
+  let resolved;
+  try {
+    root = path.resolve(workspaceRoot);
+    resolved = path.resolve(trimmed);
+  } catch {
+    return filePath;
+  }
+
+  if (!isPathInsideRoot(resolved, root) && resolved !== root) {
+    return filePath;
+  }
+
+  if (resolved === root) return '.';
+  return normalizeDisplaySeparators(path.relative(root, resolved));
+}
+
+function normalizeDisplaySeparators(p) {
+  return String(p).replace(/\\/g, '/');
+}
+
 module.exports = {
   resolveWorkspaceRoot,
   extractWorkspaceFromPayload,
@@ -309,4 +347,6 @@ module.exports = {
   walkForWorkspaceMarkers,
   tokenprofDir,
   sessionsPath,
+  toRepoRelativePath,
+  isPathInsideRoot,
 };

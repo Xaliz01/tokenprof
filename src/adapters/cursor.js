@@ -154,7 +154,46 @@ function normalizeToolUse(payload, meta) {
   if (input.new_string != null) event.content_chars = String(input.new_string).length;
   if (input.newString != null) event.content_chars = String(input.newString).length;
 
+  // Optional read/tool result size (chars) when the hook payload includes it.
+  const resultChars = pickResultChars(payload);
+  if (resultChars != null) event.content_chars = resultChars;
+
   return event;
+}
+
+function pickResultChars(payload) {
+  const direct = [
+    payload.result_chars,
+    payload.resultChars,
+    payload.output_chars,
+    payload.outputChars,
+    payload.content_chars,
+    payload.contentChars,
+    payload.bytes,
+    payload.byte_size,
+    payload.file_size,
+  ];
+  for (const value of direct) {
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+
+  const textCandidates = [
+    payload.tool_output,
+    payload.toolOutput,
+    payload.result,
+    payload.output,
+    payload.content,
+  ];
+  for (const value of textCandidates) {
+    if (typeof value === 'string' && value.length > 0) return value.length;
+    if (value && typeof value === 'object') {
+      if (typeof value.content === 'string') return value.content.length;
+      if (typeof value.output === 'string') return value.output.length;
+      if (typeof value.text === 'string') return value.text.length;
+    }
+  }
+  return null;
 }
 
 function normalizeShell(payload, meta) {

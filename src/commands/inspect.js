@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { resolveWorkspaceRoot } = require('../lib/workspace');
+const { resolveWorkspaceRoot, toRepoRelativePath } = require('../lib/workspace');
 const { readEvents, groupSessions, findSession } = require('../lib/storage');
 const { analyzeSession } = require('../lib/analyze');
 const { formatInspect } = require('../lib/format');
@@ -21,13 +21,13 @@ async function inspectCommand(args) {
     );
   }
 
-  let analysis = analyzeSession(session);
+  let analysis = analyzeSession(session, { workspaceRoot });
 
   if (args.redact) {
     const repoName = path.basename(workspaceRoot);
     const redactor = createRedactor({ repoName });
     for (const e of session.events) {
-      if (e.path) redactor.redactPath(e.path);
+      if (e.path) redactor.redactPath(toRepoRelativePath(e.path, workspaceRoot));
       if (e.pattern) redactor.redactGrep(e.pattern);
       if (e.command) redactor.redactShell(e.command);
     }
