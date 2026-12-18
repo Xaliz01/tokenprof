@@ -47,6 +47,29 @@ function isTokenMetricLabel(label) {
   return s.includes('token');
 }
 
+/** Metrics whose values are already percentages (pp deltas) — no relative % suffix. */
+function isPercentageMetricLabel(label) {
+  return String(label || '').includes('%');
+}
+
+/**
+ * Relative change (B−A)/A as one decimal percent, or null when baseline A is 0.
+ */
+function relativePctChange(aRaw, bRaw) {
+  const a = Number(aRaw) || 0;
+  const b = Number(bRaw) || 0;
+  if (a === 0) return null;
+  return Math.round(((b - a) / a) * 1000) / 10;
+}
+
+/** Parenthetical suffix like " (-26.4%)" / " (+26.4%)"; empty when A === 0. */
+function formatRelativePctSuffix(aRaw, bRaw) {
+  const pct = relativePctChange(aRaw, bRaw);
+  if (pct == null) return '';
+  const sign = pct > 0 ? '+' : '';
+  return ` (${sign}${pct}%)`;
+}
+
 function pad(str, width, align = 'left') {
   const s = String(str);
   if (s.length >= width) return s;
@@ -254,7 +277,7 @@ function formatCompare(comparison, options = {}) {
     formatCompareValue(r, 'a'),
     formatCompareValue(r, 'b'),
     formatCompareDelta(r),
-    `${r.pct_change}%`,
+    formatComparePct(r),
   ]);
 
   if (options.md) {
@@ -352,21 +375,35 @@ function formatCompareValue(row, side) {
 }
 
 function formatCompareDelta(row) {
+  let abs;
   if (isTokenMetricLabel(row.metric)) {
     const n = Number(row.delta_raw) || 0;
     const sign = n > 0 ? '+' : '';
-    return sign + formatCompactTokens(n);
+    abs = sign + formatCompactTokens(n);
+  } else {
+    abs = formatDelta(row.delta_raw, row.delta);
   }
-  return formatDelta(row.delta_raw, row.delta);
+  // Percentage metrics already express change in points — no relative % suffix.
+  if (isPercentageMetricLabel(row.metric)) return abs;
+  return abs + formatRelativePctSuffix(row.a_raw, row.b_raw);
+}
+
+/** % column: signed relative change; omit for percentage metrics and when A === 0. */
+function formatComparePct(row) {
+  if (isPercentageMetricLabel(row.metric)) return '—';
+  const pct = relativePctChange(row.a_raw, row.b_raw);
+  if (pct == null) return '—';
+  const sign = pct > 0 ? '+' : '';
+  return `${sign}${pct}%`;
 }
 
 function formatDelta(raw, display) {
-  if (typeof display === 'string' && display.startsWith('$')) {
-    const n = Number(raw) || 0;
-    const sign = n > 0 ? '+' : '';
-    return sign + display;
-  }
   const n = Number(raw) || 0;
+  // formatCost places the minus before $ (e.g. -$0.4030); only add '+' for gains.
+  if (typeof display === 'string' && display.includes('$')) {
+    if (n > 0) return '+' + display;
+    return display;
+  }
   return (n > 0 ? '+' : '') + String(display);
 }
 
@@ -383,4 +420,10 @@ module.exports = {
   formatCompactTokens,
   formatTokenSummary,
   isTokenMetricLabel,
+  isPercentageMetricLabel,
+  relativePctChange,
+  formatRelativePctSuffix,
+  formatCompareDelta,
+  formatComparePct,
+  formatDelta,
 };

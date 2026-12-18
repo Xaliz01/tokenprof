@@ -546,9 +546,26 @@
   function formatCost(n) {
     var v = Number(n) || 0;
     if (v === 0) return '$0';
-    if (Math.abs(v) < 0.0001) return '$' + v.toExponential(2);
-    if (Math.abs(v) < 0.01) return '$' + v.toFixed(6);
-    return '$' + v.toFixed(4);
+    var sign = v < 0 ? '-' : '';
+    var abs = Math.abs(v);
+    if (abs < 0.0001) return sign + '$' + abs.toExponential(2);
+    if (abs < 0.01) return sign + '$' + abs.toFixed(6);
+    return sign + '$' + abs.toFixed(4);
+  }
+
+  /** Relative (B−A)/A %; null when baseline A is 0 (omit suffix). */
+  function relativePctChange(aRaw, bRaw) {
+    var a = Number(aRaw) || 0;
+    var b = Number(bRaw) || 0;
+    if (a === 0) return null;
+    return Math.round(((b - a) / a) * 1000) / 10;
+  }
+
+  function formatRelativePctSuffix(aRaw, bRaw) {
+    var pct = relativePctChange(aRaw, bRaw);
+    if (pct == null) return '';
+    var sign = pct > 0 ? '+' : '';
+    return ' (' + sign + pct + '%)';
   }
 
   function formatPct(n) {
@@ -922,15 +939,23 @@
           : fmt === 'tokens'
             ? ((delta > 0 ? '+' : '') + formatCompactTokens(delta))
             : ((delta > 0 ? '+' : '') + String(delta));
+      // Non-percentage metrics: append relative % (omit when A === 0).
+      if (fmt !== 'pct') {
+        deltaDisplay += formatRelativePctSuffix(da, db);
+      }
       var good = invert ? delta > 0 : delta < 0;
       var bad = invert ? delta < 0 : delta > 0;
       var cls = good ? 'save' : bad ? 'worse' : 'neutral';
+      // Exact integer delta in tooltip for compact token display.
+      var tip = fmt === 'tokens'
+        ? ' title="' + escapeHtml(String(Math.round(delta))) + '"'
+        : '';
       return '<div class="delta-card">' +
         '<div class="label">' + escapeHtml(label) + '</div>' +
         '<div class="values"><span>A ' + formatSide(da, fmt) +
         '</span><span>B ' + formatSide(db, fmt) +
         '</span></div>' +
-        '<span class="delta-badge ' + cls + '">' + escapeHtml(deltaDisplay) + '</span></div>';
+        '<span class="delta-badge ' + cls + '"' + tip + '>' + escapeHtml(deltaDisplay) + '</span></div>';
     }
 
     el.compareGrid.innerHTML =

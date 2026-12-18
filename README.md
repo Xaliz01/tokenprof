@@ -96,11 +96,11 @@ Side-by-side A/B benchmark with exact deltas and % changes (cost, tokens, tool c
 
 ```text
 Compare sess-alpha vs sess-beta
-Metric                            A          B          Δ       %
-Estimated cost (USD)              $0.084900  $0.021450  -$0.063  -74.7%
-Input tokens                      20000      5000       -15000  -75%
-Read calls                        4          1          -3      -75%
-Exploration before first Write    5          1          -4      -80%
+Metric                            A          B          Δ                    %
+Estimated cost (USD)              $0.084900  $0.021450  -$0.0630 (-74.7%)    -74.7%
+Input tokens                      20.0k      5.0k       -15.0k (-75%)        -75%
+Read calls                        4          1          -3 (-75%)            -75%
+Exploration before first Write    5          1          -4 (-80%)            -80%
 ```
 
 ### `tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]`
