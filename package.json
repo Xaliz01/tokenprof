@@ -1,6 +1,6 @@
 {
   "name": "tokenprof",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local-first token profiler and A/B workflow benchmark for AI coding agents",
   "license": "MIT",
   "type": "commonjs",
