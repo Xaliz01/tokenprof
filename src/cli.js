@@ -7,6 +7,7 @@ const { reportCommand } = require('./commands/report');
 const { inspectCommand } = require('./commands/inspect');
 const { compareCommand } = require('./commands/compare');
 const { adviseCommand } = require('./commands/advise');
+const { uiCommand } = require('./commands/ui');
 
 const USAGE = `tokenprof — local-first token profiler for AI coding agents
 
@@ -17,6 +18,7 @@ Usage:
   tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
   tokenprof hook <event> [--root <dir>]   (invoked by agent hooks; reads JSON on stdin)
 
 Options:
@@ -33,6 +35,10 @@ Options:
                    (or .json when --json is passed).
                    If path ends in .md/.markdown or .json and neither
                    --md nor --json is set, format is inferred.
+  --port <port>    UI server port (default: 4173; 0 = ephemeral)
+  --no-open        Do not auto-open a browser for tokenprof ui
+  --file <path>    UI: read sessions from this JSONL file instead of
+                   .tokenprof/sessions.jsonl
   -h, --help       Show help
   -v, --version    Show version
 `;
@@ -68,6 +74,8 @@ async function run(argv) {
     }
     case 'advise':
       return adviseCommand(parseArgs(rest));
+    case 'ui':
+      return uiCommand(parseArgs(rest));
     default:
       throw new Error(`Unknown command "${command}". Run tokenprof --help.`);
   }
@@ -85,9 +93,12 @@ function parseArgs(argv, options = {}) {
     redact: false,
     md: false,
     json: false,
+    noOpen: false,
     last: 10,
     command: null,
     out: null,
+    port: null,
+    file: null,
   };
 
   let i = 0;
@@ -147,7 +158,15 @@ function parseArgs(argv, options = {}) {
 }
 
 function needsValue(key) {
-  return key === 'last' || key === 'command' || key === 'cwd' || key === 'adapter' || key === 'root';
+  return (
+    key === 'last' ||
+    key === 'command' ||
+    key === 'cwd' ||
+    key === 'adapter' ||
+    key === 'root' ||
+    key === 'port' ||
+    key === 'file'
+  );
 }
 
 function assignFlag(result, key, value) {
@@ -163,6 +182,9 @@ function assignFlag(result, key, value) {
       break;
     case 'json':
       result.json = Boolean(value);
+      break;
+    case 'no-open':
+      result.noOpen = Boolean(value);
       break;
     case 'last':
       result.last = Number(value);
@@ -181,6 +203,15 @@ function assignFlag(result, key, value) {
       break;
     case 'root':
       result.root = String(value);
+      break;
+    case 'port':
+      result.port = Number(value);
+      if (Number.isNaN(result.port) || result.port < 0) {
+        throw new Error(`Invalid --port value: ${value}`);
+      }
+      break;
+    case 'file':
+      result.file = String(value);
       break;
     case 'out':
       if (value === true || value === '') {

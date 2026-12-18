@@ -1,5 +1,52 @@
 'use strict';
 
+/**
+ * Compact human-readable token/count formatting for terminal + markdown.
+ * Exact integers stay in --json / API payloads.
+ *   5096822 → "5.10M", 128246 → "128k", 37888 → "37.9k", 20000 → "20.0k"
+ */
+function formatCompactTokens(n) {
+  const v = Math.round(Number(n) || 0);
+  const abs = Math.abs(v);
+  if (abs >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (abs >= 100_000) return `${Math.round(v / 1000)}k`;
+  if (abs >= 1000) return `${(v / 1000).toFixed(1)}k`;
+  return String(v);
+}
+
+/**
+ * Crisp inspect-style token summary line (without leading "Tokens: " label optional).
+ * Example: "5.10M in (128k uncached · 4.97M cache read) · 37.9k out (97.5% cache hit)"
+ */
+function formatTokenSummary(metrics, options = {}) {
+  const m = metrics || {};
+  const input = m.input_tokens ?? 0;
+  const uncached = m.uncached_input_tokens ?? input;
+  const cacheRead = m.cache_read_input_tokens ?? 0;
+  const cacheWrite = m.cache_creation_input_tokens ?? 0;
+  const output = m.output_tokens ?? 0;
+  const hit = m.cache_read_share_pct;
+
+  let paren = `${formatCompactTokens(uncached)} uncached · ${formatCompactTokens(cacheRead)} cache read`;
+  if ((Number(cacheWrite) || 0) > 0) {
+    paren += ` · ${formatCompactTokens(cacheWrite)} cache write`;
+  }
+
+  let body = `${formatCompactTokens(input)} in (${paren}) · ${formatCompactTokens(output)} out`;
+  if (hit != null && hit !== '') {
+    body += ` (${hit}% cache hit)`;
+  }
+  if (options.withLabel === false) return body;
+  return `Tokens: ${body}`;
+}
+
+function isTokenMetricLabel(label) {
+  const s = String(label || '').toLowerCase();
+  // Token *counts* only — not "Cache-read share %" or cost rows.
+  if (s.includes('share') || s.includes('cost') || s.includes('%')) return false;
+  return s.includes('token');
+}
+
 function pad(str, width, align = 'left') {
   const s = String(str);
   if (s.length >= width) return s;
@@ -70,9 +117,9 @@ function formatReport(summaries, options = {}) {
       s.duration || '',
       (s.models || []).join(',') || '-',
       s.estimated_cost_fmt || String(s.estimated_cost ?? 0),
-      s.input_tokens ?? 0,
-      s.cache_read_input_tokens ?? 0,
-      s.output_tokens ?? 0,
+      formatCompactTokens(s.input_tokens ?? 0),
+      formatCompactTokens(s.cache_read_input_tokens ?? 0),
+      formatCompactTokens(s.output_tokens ?? 0),
       toolStr || '-',
       waste ? String(waste) : '-',
     ];
@@ -137,14 +184,7 @@ function formatInspect(analysis, options = {}) {
   lines.push(bullet(`Time: ${formatTs(analysis.started_at)} → ${formatTs(analysis.ended_at)} (${analysis.duration})`));
   lines.push(bullet(`Models: ${(analysis.models || []).join(', ') || '-'}`));
   lines.push(bullet(`Estimated cost: ${analysis.estimated_cost_fmt}`));
-  lines.push(
-    bullet(
-      `Tokens: in=${analysis.metrics.input_tokens} uncached=${analysis.metrics.uncached_input_tokens ?? analysis.metrics.input_tokens} cache_read=${analysis.metrics.cache_read_input_tokens} cache_write=${analysis.metrics.cache_creation_input_tokens} out=${analysis.metrics.output_tokens}` +
-        (analysis.metrics.cache_read_share_pct != null
-          ? ` (cache-hit ${analysis.metrics.cache_read_share_pct}%)`
-          : '')
-    )
-  );
+  lines.push(bullet(formatTokenSummary(analysis.metrics)));
   lines.push(bullet(`Tool calls: ${analysis.total_tool_calls}`));
 
   const toolRows = Object.entries(analysis.tools || {}).map(([k, v]) => [k, String(v)]);
@@ -211,9 +251,9 @@ function formatCompare(comparison, options = {}) {
   const headers = ['Metric', 'A', 'B', 'Δ', '%'];
   const rows = comparison.rows.map((r) => [
     r.metric,
-    String(r.a),
-    String(r.b),
-    formatDelta(r.delta_raw, r.delta),
+    formatCompareValue(r, 'a'),
+    formatCompareValue(r, 'b'),
+    formatCompareDelta(r),
     `${r.pct_change}%`,
   ]);
 
@@ -302,12 +342,22 @@ function formatImpactCell(impact) {
   return `est. ~${formatCompactTokens(tokens)} / est. ~${impact.est_cost_fmt || impact.est_cost}`;
 }
 
-function formatCompactTokens(n) {
-  const v = Math.round(Number(n) || 0);
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 10_000) return `${Math.round(v / 1000)}k`;
-  if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
-  return String(v);
+function formatCompareValue(row, side) {
+  const raw = side === 'a' ? row.a_raw : row.b_raw;
+  const display = side === 'a' ? row.a : row.b;
+  if (isTokenMetricLabel(row.metric)) {
+    return formatCompactTokens(raw);
+  }
+  return String(display);
+}
+
+function formatCompareDelta(row) {
+  if (isTokenMetricLabel(row.metric)) {
+    const n = Number(row.delta_raw) || 0;
+    const sign = n > 0 ? '+' : '';
+    return sign + formatCompactTokens(n);
+  }
+  return formatDelta(row.delta_raw, row.delta);
 }
 
 function formatDelta(raw, display) {
@@ -330,4 +380,7 @@ module.exports = {
   shortId,
   formatTs,
   formatImpactCell,
+  formatCompactTokens,
+  formatTokenSummary,
+  isTokenMetricLabel,
 };

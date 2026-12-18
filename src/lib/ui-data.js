@@ -1,0 +1,150 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { resolveWorkspaceRoot, toRepoRelativePath, sessionsPath } = require('./workspace');
+const { readEvents, groupSessions, recentSessions } = require('./storage');
+const { analyzeSession, summarizeForReport, adviseFromSessions } = require('./analyze');
+const { createRedactor } = require('./redact');
+
+/**
+ * Resolve which JSONL file to read.
+ * --file overrides the default <root>/.tokenprof/sessions.jsonl.
+ */
+function resolveSessionsFile(workspaceRoot, fileArg) {
+  if (fileArg) return path.resolve(fileArg);
+  return sessionsPath(workspaceRoot);
+}
+
+/**
+ * Read events from an explicit file path (same tolerant JSONL parsing as storage).
+ */
+function readEventsFromFile(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  const text = fs.readFileSync(filePath, 'utf8');
+  const events = [];
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      events.push(JSON.parse(trimmed));
+    } catch {
+      // skip corrupt lines
+    }
+  }
+  return events;
+}
+
+function seedRedactor(redactor, sessions, analyses, workspaceRoot) {
+  for (const s of sessions) {
+    for (const e of s.events) {
+      if (e.path) redactor.redactPath(toRepoRelativePath(e.path, workspaceRoot));
+      if (e.pattern) redactor.redactGrep(e.pattern);
+      if (e.command) redactor.redactShell(e.command);
+    }
+  }
+  for (const a of analyses) {
+    for (const f of a.hottest_files || []) {
+      if (f.path) redactor.redactPath(f.path);
+    }
+    for (const sh of a.verbose_shell || []) {
+      if (sh.command) redactor.redactShell(sh.command);
+    }
+  }
+}
+
+/**
+ * Build the structured JSON payload for GET /api/data.
+ *
+ * @param {object} options
+ * @param {string} [options.cwd]
+ * @param {string} [options.root]
+ * @param {string} [options.file] Absolute or relative path to sessions.jsonl
+ * @param {boolean} [options.redact] Force redaction (server --redact lock)
+ * @param {boolean} [options.requestRedact] ?redact=1 from the query string
+ * @param {number} [options.last] Max sessions (default 50 for UI)
+ */
+function buildUiData(options = {}) {
+  const workspaceRoot = resolveWorkspaceRoot({
+    cwd: options.cwd,
+    root: options.root,
+  });
+  const sessionsFile = resolveSessionsFile(workspaceRoot, options.file);
+  const events = options.file
+    ? readEventsFromFile(sessionsFile)
+    : readEvents(workspaceRoot);
+  const allSessions = groupSessions(events);
+  const sessions = recentSessions(allSessions, options.last ?? 50);
+
+  const forceRedact = Boolean(options.redact);
+  const wantRedact = forceRedact || Boolean(options.requestRedact);
+
+  let analyses = sessions.map((s) => analyzeSession(s, { workspaceRoot }));
+  let summaries = analyses.map((a) => {
+    const summary = summarizeForReport(a);
+    return {
+      ...summary,
+      waste_count: Array.isArray(a.waste_signals) ? a.waste_signals.length : 0,
+      exploration_before_pct: a.exploration?.before_pct ?? 0,
+      duration_ms: a.duration_ms ?? 0,
+    };
+  });
+  let advise = adviseFromSessions(analyses);
+
+  const repoName = path.basename(workspaceRoot);
+
+  if (wantRedact) {
+    const redactor = createRedactor({ repoName });
+    seedRedactor(redactor, sessions, analyses, workspaceRoot);
+    analyses = analyses.map((a) => redactor.redactObject(a));
+    summaries = summaries.map((s) => {
+      const redacted = redactor.redactObject(s);
+      redacted.waste_signals = (redacted.waste_signals || []).map((w) =>
+        redactor.redactText(String(w))
+      );
+      return redacted;
+    });
+    advise = redactor.redactObject(advise);
+  }
+
+  const details = {};
+  for (const a of analyses) {
+    details[a.session_id] = a;
+  }
+
+  const totalCost = analyses.reduce((sum, a) => sum + (a.estimated_cost || 0), 0);
+  const totalTools = analyses.reduce((sum, a) => sum + (a.total_tool_calls || 0), 0);
+  let cacheSum = 0;
+  let cacheN = 0;
+  for (const a of analyses) {
+    const pct = a.metrics?.cache_read_share_pct;
+    if (typeof pct === 'number' && !Number.isNaN(pct)) {
+      cacheSum += pct;
+      cacheN += 1;
+    }
+  }
+
+  return {
+    repo: wantRedact ? 'repo' : repoName,
+    workspace_root: wantRedact ? null : workspaceRoot,
+    sessions_file: wantRedact ? null : sessionsFile,
+    redact: wantRedact,
+    redact_locked: forceRedact,
+    empty: sessions.length === 0,
+    overview: {
+      total_sessions: sessions.length,
+      total_estimated_cost: totalCost,
+      avg_cache_hit_pct: cacheN ? Math.round((cacheSum / cacheN) * 10) / 10 : 0,
+      total_tool_calls: totalTools,
+    },
+    sessions: summaries,
+    details,
+    advise,
+  };
+}
+
+module.exports = {
+  buildUiData,
+  resolveSessionsFile,
+  readEventsFromFile,
+};
