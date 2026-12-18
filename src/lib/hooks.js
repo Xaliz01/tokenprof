@@ -1,0 +1,144 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const TOKENPROF_MARKER = 'tokenprof';
+const HOOK_EVENTS = ['postToolUse', 'afterShellExecution', 'stop'];
+
+function hooksJsonPath(workspaceRoot) {
+  return path.join(workspaceRoot, '.cursor', 'hooks.json');
+}
+
+function buildHookCommand(options = {}) {
+  if (options.command) return options.command;
+
+  if (options.local) {
+    const binPath = options.binPath || path.resolve(__dirname, '../../bin/tokenprof.js');
+    return `node ${shellQuote(binPath)} hook`;
+  }
+
+  return 'tokenprof hook';
+}
+
+function shellQuote(filePath) {
+  // Quote if spaces or special chars; keep absolute paths usable on Unix.
+  if (/[\s'"\\$`]/.test(filePath)) {
+    return `'${filePath.replace(/'/g, `'\\''`)}'`;
+  }
+  return filePath;
+}
+
+function isTokenprofHook(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const cmd = String(entry.command || '');
+  return cmd.includes(TOKENPROF_MARKER);
+}
+
+function makeTokenprofHooks(baseCommand) {
+  // baseCommand is e.g. "tokenprof hook" or "node /abs/bin/tokenprof.js hook"
+  // Each event appends the event name as an argument.
+  const hooks = {};
+  for (const event of HOOK_EVENTS) {
+    hooks[event] = [
+      {
+        command: `${baseCommand} ${event}`,
+      },
+    ];
+  }
+  return hooks;
+}
+
+function readHooksJson(workspaceRoot) {
+  const file = hooksJsonPath(workspaceRoot);
+  if (!fs.existsSync(file)) return null;
+  const raw = fs.readFileSync(file, 'utf8');
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    const error = new Error(`Invalid JSON in ${file}: ${err.message}`);
+    error.code = 'INVALID_HOOKS_JSON';
+    throw error;
+  }
+}
+
+function writeHooksJson(workspaceRoot, data) {
+  const cursorDir = path.join(workspaceRoot, '.cursor');
+  fs.mkdirSync(cursorDir, { recursive: true });
+  const file = hooksJsonPath(workspaceRoot);
+  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  return file;
+}
+
+/**
+ * Merge tokenprof hooks into existing hooks.json, preserving other hooks.
+ */
+function installHooks(workspaceRoot, options = {}) {
+  const baseCommand = buildHookCommand(options);
+  const tokenprofHooks = makeTokenprofHooks(baseCommand);
+
+  let existing = readHooksJson(workspaceRoot);
+  if (!existing || typeof existing !== 'object') {
+    existing = { version: 1, hooks: {} };
+  }
+
+  if (!existing.version) existing.version = 1;
+  if (!existing.hooks || typeof existing.hooks !== 'object') {
+    existing.hooks = {};
+  }
+
+  for (const event of HOOK_EVENTS) {
+    const current = Array.isArray(existing.hooks[event])
+      ? existing.hooks[event].filter((h) => !isTokenprofHook(h))
+      : [];
+    existing.hooks[event] = [...current, ...tokenprofHooks[event]];
+  }
+
+  const file = writeHooksJson(workspaceRoot, existing);
+  return { file, command: baseCommand, events: HOOK_EVENTS };
+}
+
+/**
+ * Remove only tokenprof hooks; leave other hooks intact.
+ * If hooks object becomes empty of all entries, keep structure.
+ */
+function uninstallHooks(workspaceRoot) {
+  const existing = readHooksJson(workspaceRoot);
+  if (!existing || !existing.hooks) {
+    return { file: hooksJsonPath(workspaceRoot), removed: 0, missing: true };
+  }
+
+  let removed = 0;
+  for (const event of Object.keys(existing.hooks)) {
+    const list = existing.hooks[event];
+    if (!Array.isArray(list)) continue;
+    const kept = list.filter((h) => {
+      if (isTokenprofHook(h)) {
+        removed += 1;
+        return false;
+      }
+      return true;
+    });
+    if (kept.length === 0) {
+      delete existing.hooks[event];
+    } else {
+      existing.hooks[event] = kept;
+    }
+  }
+
+  const file = writeHooksJson(workspaceRoot, existing);
+  return { file, removed, missing: false };
+}
+
+module.exports = {
+  HOOK_EVENTS,
+  TOKENPROF_MARKER,
+  hooksJsonPath,
+  buildHookCommand,
+  isTokenprofHook,
+  makeTokenprofHooks,
+  readHooksJson,
+  writeHooksJson,
+  installHooks,
+  uninstallHooks,
+};

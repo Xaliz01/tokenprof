@@ -1,0 +1,40 @@
+{
+  "name": "tokenprof",
+  "version": "1.0.0",
+  "description": "Local-first token profiler and A/B workflow benchmark for AI coding agents",
+  "license": "MIT",
+  "type": "commonjs",
+  "bin": {
+    "tokenprof": "./bin/tokenprof.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "tokenprof": "node ./bin/tokenprof.js"
+  },
+  "keywords": [
+    "token",
+    "profiler",
+    "ai",
+    "coding-agent",
+    "benchmark",
+    "cursor",
+    "cli"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Xaliz01/tokenprof.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Xaliz01/tokenprof/issues"
+  },
+  "homepage": "https://github.com/Xaliz01/tokenprof#readme"
+}

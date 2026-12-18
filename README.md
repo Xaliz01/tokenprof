@@ -1,2 +1,164 @@
 # tokenprof
-Local-first token profiler and A/B workflow benchmark for AI coding agents — measure where tokens go, compare setups, and export redacted reports.
+
+Local-first token profiler and A/B workflow benchmark for AI coding agents.
+
+**Measure before guessing — every codebase has different bottlenecks.**
+
+`tokenprof` installs 100% passive hooks that record what your coding agent actually does (reads, greps, writes, shell output sizes, stop-event token metrics). Then it helps you inspect sessions, compare A/B workflows, and get concrete advice — all offline, with zero runtime dependencies.
+
+## Why
+
+Agent cost and latency rarely come from “the model alone.” They come from workflow shape: re-reading the same files, dumping huge test logs into context, searching forever before the first edit, or burning cache-read tokens across long turns.
+
+`tokenprof` makes those patterns visible so you can change one lever and measure the delta.
+
+## Requirements
+
+- Node.js **>= 18** (`.nvmrc` → 20)
+- Zero runtime npm dependencies (Node built-ins only)
+
+## Quickstart
+
+```bash
+# from any repo you want to profile
+npx tokenprof init
+
+# or pin a local checkout / absolute node binary
+npx tokenprof init --local
+npx tokenprof init --command '/usr/bin/node /path/to/tokenprof/bin/tokenprof.js hook'
+```
+
+This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `stop`) and adds `.tokenprof/` to `.gitignore`.
+
+Hooks never block the agent and never inject warnings into the conversation.
+
+Run a normal coding session, then:
+
+```bash
+tokenprof report
+tokenprof inspect
+tokenprof advise
+```
+
+Remove only tokenprof hooks (other hooks stay intact):
+
+```bash
+tokenprof uninstall
+```
+
+## Commands
+
+### `tokenprof report [--last N] [--redact] [--md] [--json]`
+
+Lists recent sessions (default last 10) with session id, time range, duration, model(s), estimated cost, input / cache-read / output tokens, tool breakdown, and waste signals.
+
+### `tokenprof inspect [session-id] [--redact] [--md] [--json]`
+
+Detailed autopsy of one session (defaults to most recent; supports id prefix match):
+
+- Exploration vs execution (Read/Grep before vs after first Write)
+- Hottest / re-read files (full vs sliced)
+- Verbose shell commands (output chars/KB injected into context)
+- Loop / waste signals
+
+Example:
+
+```text
+Session: sess-alpha-11111111
+  Time: 2026-03-01 10:00:01Z → 2026-03-01 10:05:00Z (4m 59s)
+  Models: claude-sonnet-4
+  Estimated cost: $0.084900
+  Tokens: in=20000 cache_read=80000 cache_write=5000 out=3000
+  Tool calls: 9
+
+--- Tool breakdown ---
+Tool   Count
+Read   4
+Grep   2
+Shell  2
+Write  1
+
+--- Exploration vs Execution ---
+  Read/Grep before first Write: 5 (83.3%)
+  Read/Grep after first Write: 1
+
+--- Top verbose Shell commands ---
+Command                     Runs  Max output
+npm test -- packages/...    2     15000 (14.6KB)
+```
+
+### `tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json]`
+
+Side-by-side A/B benchmark with exact deltas and % changes (cost, tokens, tool counts, exploration-before-write, largest shell output, duration).
+
+```text
+Compare sess-alpha vs sess-beta
+Metric                            A          B          Δ       %
+Estimated cost (USD)              $0.084900  $0.021450  -$0.063  -74.7%
+Input tokens                      20000      5000       -15000  -75%
+Read calls                        4          1          -3      -75%
+Exploration before first Write    5          1          -4      -80%
+```
+
+### `tokenprof advise [--last N] [--redact] [--md] [--json]`
+
+Aggregates recent sessions into the top 2–4 quantified bottlenecks with a concrete experiment to try next.
+
+```text
+tokenprof advise — 2 session(s)
+
+1. Heavy pre-write exploration
+   Evidence: Across 2 session(s), 66.7% of Read/Grep calls happened before the first Write…
+   Try next: Try a tighter brief: name the target files up front…
+
+2. Noisy shell output flooding context
+   Evidence: 1/2 session(s) had shell outputs ≥5KB (largest 14KB).
+   Try next: Pipe shell commands through filters…
+```
+
+## Safe sharing with `--redact`
+
+`--redact` anonymizes repo names, file paths (e.g. `area-1/file-a.ts`, preserving extensions and directory grouping), grep patterns, and shell commands (`shell:test`, `shell:typecheck`, `shell:git`, `shell:cmd-1`, …).
+
+Use it when pasting into an AI chat, a PR, or a workplace doc:
+
+```bash
+tokenprof inspect --redact --md
+tokenprof advise --redact --md
+```
+
+## Adapter architecture
+
+V1 ships a Cursor adapter (`src/adapters/cursor.js`). The profiler and CLI talk only to a normalized event shape, so future `claude-code` / `codex` adapters can register without changing core commands.
+
+```text
+src/
+  adapters/
+    base.js      # adapter contract
+    cursor.js    # Cursor hooks → normalized events
+    index.js     # registry
+  commands/      # init, uninstall, hook, report, inspect, compare, advise
+  lib/           # storage, pricing, redact, analyze, format, hooks
+```
+
+## Model pricing
+
+Stop events capture `input_tokens`, `output_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens`. Estimated cost uses a built-in, extensible table covering Claude, GPT, Gemini, and Grok families, with a conservative fallback for unknown models.
+
+## Privacy & local-first
+
+- Data stays in `.tokenprof/sessions.jsonl` inside your repo workspace
+- No network calls
+- Hooks are append-only telemetry — they do not block tools or inject messages into the agent
+
+## Development
+
+```bash
+npm test
+```
+
+CI runs `npm test` on Node 18, 20, and 22.
+
+## License
+
+MIT

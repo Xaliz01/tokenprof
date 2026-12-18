@@ -1,0 +1,312 @@
+'use strict';
+
+function pad(str, width, align = 'left') {
+  const s = String(str);
+  if (s.length >= width) return s;
+  const space = ' '.repeat(width - s.length);
+  return align === 'right' ? space + s : s + space;
+}
+
+function terminalTable(headers, rows, aligns = []) {
+  const widths = headers.map((h, i) =>
+    Math.max(h.length, ...rows.map((r) => String(r[i] ?? '').length))
+  );
+
+  const line = (cells) =>
+    cells.map((c, i) => pad(c, widths[i], aligns[i] || 'left')).join('  ');
+
+  const out = [];
+  out.push(line(headers));
+  out.push(widths.map((w) => '-'.repeat(w)).join('  '));
+  for (const row of rows) {
+    out.push(line(row.map((c) => String(c ?? ''))));
+  }
+  return out.join('\n');
+}
+
+function mdTable(headers, rows) {
+  const escape = (v) => String(v ?? '').replace(/\|/g, '\\|');
+  const out = [];
+  out.push('| ' + headers.map(escape).join(' | ') + ' |');
+  out.push('| ' + headers.map(() => '---').join(' | ') + ' |');
+  for (const row of rows) {
+    out.push('| ' + row.map(escape).join(' | ') + ' |');
+  }
+  return out.join('\n');
+}
+
+function formatReport(summaries, options = {}) {
+  if (options.json) {
+    return JSON.stringify({ sessions: summaries }, null, 2);
+  }
+
+  if (!summaries.length) {
+    return options.md
+      ? '_No sessions found._'
+      : 'No sessions found. Install hooks with `tokenprof init` and run an agent session.';
+  }
+
+  const headers = [
+    'Session',
+    'Started',
+    'Duration',
+    'Model(s)',
+    'Cost',
+    'In',
+    'CacheR',
+    'Out',
+    'Tools',
+    'Waste',
+  ];
+
+  const rows = summaries.map((s) => {
+    const toolStr = Object.entries(s.tools || {})
+      .map(([k, v]) => `${k}:${v}`)
+      .join(' ');
+    const waste = (s.waste_signals || []).length;
+    return [
+      shortId(s.session_id),
+      formatTs(s.started_at),
+      s.duration || '',
+      (s.models || []).join(',') || '-',
+      s.estimated_cost_fmt || String(s.estimated_cost ?? 0),
+      s.input_tokens ?? 0,
+      s.cache_read_input_tokens ?? 0,
+      s.output_tokens ?? 0,
+      toolStr || '-',
+      waste ? String(waste) : '-',
+    ];
+  });
+
+  if (options.md) {
+    return [
+      '## tokenprof report',
+      '',
+      mdTable(headers, rows),
+      '',
+      ...summaries.flatMap((s) => {
+        if (!(s.waste_signals || []).length) return [];
+        return [
+          `### ${shortId(s.session_id)} waste signals`,
+          ...s.waste_signals.map((w) => `- ${w}`),
+          '',
+        ];
+      }),
+    ].join('\n');
+  }
+
+  let out = terminalTable(headers, rows, [
+    'left',
+    'left',
+    'right',
+    'left',
+    'right',
+    'right',
+    'right',
+    'right',
+    'left',
+    'right',
+  ]);
+
+  for (const s of summaries) {
+    if ((s.waste_signals || []).length) {
+      out += `\n\n${shortId(s.session_id)} waste:\n`;
+      out += s.waste_signals.map((w) => `  - ${w}`).join('\n');
+    }
+  }
+
+  return out;
+}
+
+function formatInspect(analysis, options = {}) {
+  if (options.json) {
+    return JSON.stringify(analysis, null, 2);
+  }
+
+  const lines = [];
+  const h = (t) => (options.md ? `## ${t}` : `\n=== ${t} ===`);
+  const h3 = (t) => (options.md ? `### ${t}` : `\n--- ${t} ---`);
+  const bullet = (t) => (options.md ? `- ${t}` : `  ${t}`);
+
+  if (options.md) {
+    lines.push(`# Session inspect: \`${analysis.session_id}\``);
+  } else {
+    lines.push(`Session: ${analysis.session_id}`);
+  }
+
+  lines.push(bullet(`Time: ${formatTs(analysis.started_at)} → ${formatTs(analysis.ended_at)} (${analysis.duration})`));
+  lines.push(bullet(`Models: ${(analysis.models || []).join(', ') || '-'}`));
+  lines.push(bullet(`Estimated cost: ${analysis.estimated_cost_fmt}`));
+  lines.push(
+    bullet(
+      `Tokens: in=${analysis.metrics.input_tokens} cache_read=${analysis.metrics.cache_read_input_tokens} cache_write=${analysis.metrics.cache_creation_input_tokens} out=${analysis.metrics.output_tokens}`
+    )
+  );
+  lines.push(bullet(`Tool calls: ${analysis.total_tool_calls}`));
+
+  const toolRows = Object.entries(analysis.tools || {}).map(([k, v]) => [k, String(v)]);
+  if (toolRows.length) {
+    lines.push(h3('Tool breakdown'));
+    if (options.md) lines.push(mdTable(['Tool', 'Count'], toolRows));
+    else lines.push(terminalTable(['Tool', 'Count'], toolRows));
+  }
+
+  lines.push(h3('Exploration vs Execution'));
+  const ex = analysis.exploration || {};
+  lines.push(
+    bullet(
+      `Read/Grep before first Write: ${ex.before_first_write} (${ex.before_pct}%)`
+    )
+  );
+  lines.push(bullet(`Read/Grep after first Write: ${ex.after_first_write}`));
+
+  if ((analysis.hottest_files || []).length) {
+    lines.push(h3('Top re-read / hottest files'));
+    const rows = analysis.hottest_files.map((f) => [
+      f.path,
+      String(f.read_count),
+      String(f.full_reads),
+      String(f.sliced_reads),
+      f.repeated ? 'yes' : 'no',
+    ]);
+    const headers = ['Path', 'Reads', 'Full', 'Sliced', 'Repeated'];
+    lines.push(options.md ? mdTable(headers, rows) : terminalTable(headers, rows));
+  }
+
+  if ((analysis.verbose_shell || []).length) {
+    lines.push(h3('Top verbose Shell commands'));
+    const rows = analysis.verbose_shell.map((s) => [
+      truncate(s.command, 60),
+      String(s.run_count),
+      `${s.max_output_chars} (${s.max_output_kb}KB)`,
+      (s.exit_codes || []).join(',') || '-',
+    ]);
+    const headers = ['Command', 'Runs', 'Max output', 'Exit'];
+    lines.push(options.md ? mdTable(headers, rows) : terminalTable(headers, rows));
+  }
+
+  if ((analysis.waste_signals || []).length) {
+    lines.push(h3('Loop / waste signals'));
+    for (const w of analysis.waste_signals) {
+      lines.push(bullet(`[${w.severity}] ${w.message}`));
+    }
+  } else {
+    lines.push(h3('Loop / waste signals'));
+    lines.push(bullet('None detected'));
+  }
+
+  return lines.filter((l) => l != null).join('\n');
+}
+
+function formatCompare(comparison, options = {}) {
+  if (options.json) {
+    return JSON.stringify(comparison, null, 2);
+  }
+
+  const headers = ['Metric', 'A', 'B', 'Δ', '%'];
+  const rows = comparison.rows.map((r) => [
+    r.metric,
+    String(r.a),
+    String(r.b),
+    formatDelta(r.delta_raw, r.delta),
+    `${r.pct_change}%`,
+  ]);
+
+  if (options.md) {
+    return [
+      `## Compare \`${shortId(comparison.session_a)}\` vs \`${shortId(comparison.session_b)}\``,
+      '',
+      `A models: ${(comparison.models_a || []).join(', ') || '-'}`,
+      `B models: ${(comparison.models_b || []).join(', ') || '-'}`,
+      '',
+      mdTable(headers, rows),
+    ].join('\n');
+  }
+
+  return [
+    `Compare ${shortId(comparison.session_a)} vs ${shortId(comparison.session_b)}`,
+    `A models: ${(comparison.models_a || []).join(', ') || '-'}`,
+    `B models: ${(comparison.models_b || []).join(', ') || '-'}`,
+    '',
+    terminalTable(headers, rows, ['left', 'right', 'right', 'right', 'right']),
+  ].join('\n');
+}
+
+function formatAdvise(advice, options = {}) {
+  if (options.json) {
+    return JSON.stringify(advice, null, 2);
+  }
+
+  const lines = [];
+  if (options.md) {
+    lines.push(`# tokenprof advise (${advice.sessions_analyzed} sessions)`);
+  } else {
+    lines.push(`tokenprof advise — ${advice.sessions_analyzed} session(s)`);
+  }
+
+  if (advice.message) {
+    lines.push(advice.message);
+    return lines.join('\n');
+  }
+
+  for (const b of advice.bottlenecks || []) {
+    if (options.md) {
+      lines.push('');
+      lines.push(`## ${b.rank}. ${b.title}`);
+      lines.push('');
+      lines.push(`**Evidence:** ${b.evidence}`);
+      lines.push('');
+      lines.push(`**Try next:** ${b.experiment}`);
+    } else {
+      lines.push('');
+      lines.push(`${b.rank}. ${b.title}`);
+      lines.push(`   Evidence: ${b.evidence}`);
+      lines.push(`   Try next: ${b.experiment}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function shortId(id) {
+  if (!id) return '-';
+  return id.length > 12 ? id.slice(0, 12) : id;
+}
+
+function formatTs(ts) {
+  if (!ts) return '-';
+  try {
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return String(ts);
+    return d.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, 'Z');
+  } catch {
+    return String(ts);
+  }
+}
+
+function truncate(s, n) {
+  const str = String(s || '');
+  if (str.length <= n) return str;
+  return str.slice(0, n - 1) + '…';
+}
+
+function formatDelta(raw, display) {
+  if (typeof display === 'string' && display.startsWith('$')) {
+    const n = Number(raw) || 0;
+    const sign = n > 0 ? '+' : '';
+    return sign + display;
+  }
+  const n = Number(raw) || 0;
+  return (n > 0 ? '+' : '') + String(display);
+}
+
+module.exports = {
+  terminalTable,
+  mdTable,
+  formatReport,
+  formatInspect,
+  formatCompare,
+  formatAdvise,
+  shortId,
+  formatTs,
+};

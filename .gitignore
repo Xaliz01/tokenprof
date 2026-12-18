@@ -1,3 +1,6 @@
+# tokenprof local session data
+.tokenprof/
+
 # Logs
 logs
 *.log
