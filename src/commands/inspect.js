@@ -1,0 +1,43 @@
+'use strict';
+
+const path = require('node:path');
+const { resolveWorkspaceRoot } = require('../lib/workspace');
+const { readEvents, groupSessions, findSession } = require('../lib/storage');
+const { analyzeSession } = require('../lib/analyze');
+const { formatInspect } = require('../lib/format');
+const { createRedactor } = require('../lib/redact');
+
+async function inspectCommand(args) {
+  const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
+  const events = readEvents(workspaceRoot);
+  const sessions = groupSessions(events);
+  const session = findSession(sessions, args.sessionId || args._[0]);
+
+  if (!session) {
+    throw new Error(
+      args.sessionId
+        ? `Session not found: ${args.sessionId}`
+        : 'No sessions found. Install hooks with `tokenprof init` and run an agent session.'
+    );
+  }
+
+  let analysis = analyzeSession(session);
+
+  if (args.redact) {
+    const repoName = path.basename(workspaceRoot);
+    const redactor = createRedactor({ repoName });
+    for (const e of session.events) {
+      if (e.path) redactor.redactPath(e.path);
+      if (e.pattern) redactor.redactGrep(e.pattern);
+      if (e.command) redactor.redactShell(e.command);
+    }
+    for (const f of analysis.hottest_files) redactor.redactPath(f.path);
+    for (const sh of analysis.verbose_shell) redactor.redactShell(sh.command);
+    analysis = redactor.redactObject(analysis);
+  }
+
+  const out = formatInspect(analysis, { md: args.md, json: args.json });
+  process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
+}
+
+module.exports = { inspectCommand };

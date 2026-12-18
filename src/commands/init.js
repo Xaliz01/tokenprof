@@ -1,0 +1,38 @@
+'use strict';
+
+const path = require('node:path');
+const { resolveWorkspaceRoot } = require('../lib/workspace');
+const { installHooks } = require('../lib/hooks');
+const { ensureGitignore } = require('../lib/gitignore');
+const { ensureTokenprofDir } = require('../lib/storage');
+
+async function initCommand(args) {
+  const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
+  ensureTokenprofDir(workspaceRoot);
+
+  const binPath = path.resolve(__dirname, '../../bin/tokenprof.js');
+  const result = installHooks(workspaceRoot, {
+    local: Boolean(args.local),
+    command: args.command || null,
+    binPath,
+  });
+
+  const gi = ensureGitignore(workspaceRoot);
+
+  process.stdout.write(
+    [
+      `Installed passive tokenprof hooks into ${result.file}`,
+      `  command: ${result.command} <event>`,
+      `  events:  ${result.events.join(', ')}`,
+      gi.updated
+        ? `Updated ${gi.path} to ignore .tokenprof/`
+        : `.tokenprof/ already ignored in ${gi.path}`,
+      '',
+      'Hooks are 100% passive — they never block or inject warnings into the agent.',
+      'Run a coding session, then: tokenprof report | inspect | advise',
+      '',
+    ].join('\n')
+  );
+}
+
+module.exports = { initCommand };

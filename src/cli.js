@@ -1,0 +1,167 @@
+'use strict';
+
+const { initCommand } = require('./commands/init');
+const { uninstallCommand } = require('./commands/uninstall');
+const { hookCommand } = require('./commands/hook');
+const { reportCommand } = require('./commands/report');
+const { inspectCommand } = require('./commands/inspect');
+const { compareCommand } = require('./commands/compare');
+const { adviseCommand } = require('./commands/advise');
+
+const USAGE = `tokenprof — local-first token profiler for AI coding agents
+
+Usage:
+  tokenprof init [--local] [--command <cmd>]
+  tokenprof uninstall
+  tokenprof report [--last N] [--redact] [--md] [--json]
+  tokenprof inspect [session-id] [--redact] [--md] [--json]
+  tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json]
+  tokenprof advise [--last N] [--redact] [--md] [--json]
+  tokenprof hook <event>          (invoked by agent hooks; reads JSON on stdin)
+
+Options:
+  --local          Install hooks using node <absolute path to bin/tokenprof.js>
+  --command <cmd>  Custom hook invocation command (overrides --local)
+  --last N         Number of recent sessions (default: 10)
+  --redact         Anonymize paths, greps, and shell commands for safe sharing
+  --md             Markdown output
+  --json           JSON output
+  -h, --help       Show help
+  -v, --version    Show version
+`;
+
+async function run(argv) {
+  if (!argv.length || argv[0] === '-h' || argv[0] === '--help' || argv[0] === 'help') {
+    process.stdout.write(USAGE);
+    return;
+  }
+
+  if (argv[0] === '-v' || argv[0] === '--version' || argv[0] === 'version') {
+    const pkg = require('../package.json');
+    process.stdout.write(`${pkg.version}\n`);
+    return;
+  }
+
+  const [command, ...rest] = argv;
+
+  switch (command) {
+    case 'init':
+      return initCommand(parseArgs(rest));
+    case 'uninstall':
+      return uninstallCommand(parseArgs(rest));
+    case 'hook':
+      return hookCommand(rest);
+    case 'report':
+      return reportCommand(parseArgs(rest));
+    case 'inspect':
+      return inspectCommand(parseArgs(rest, { positional: ['sessionId'] }));
+    case 'compare': {
+      const args = parseArgs(rest, { positional: ['sessionA', 'sessionB'] });
+      return compareCommand(args);
+    }
+    case 'advise':
+      return adviseCommand(parseArgs(rest));
+    default:
+      throw new Error(`Unknown command "${command}". Run tokenprof --help.`);
+  }
+}
+
+/**
+ * Lightweight argv parser (zero deps).
+ * Supports --flag, --key value, --key=value, and ordered positionals.
+ */
+function parseArgs(argv, options = {}) {
+  const positionalNames = options.positional || [];
+  const result = {
+    _: [],
+    local: false,
+    redact: false,
+    md: false,
+    json: false,
+    last: 10,
+    command: null,
+  };
+
+  let i = 0;
+  while (i < argv.length) {
+    const arg = argv[i];
+    if (arg === '--') {
+      result._.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      let key;
+      let value;
+      if (eq !== -1) {
+        key = arg.slice(2, eq);
+        value = arg.slice(eq + 1);
+      } else {
+        key = arg.slice(2);
+        const next = argv[i + 1];
+        if (next && !next.startsWith('-') && needsValue(key)) {
+          value = next;
+          i += 1;
+        } else {
+          value = true;
+        }
+      }
+      assignFlag(result, key, value);
+    } else if (arg.startsWith('-') && arg !== '-') {
+      // short flags unused beyond help/version handled above
+      throw new Error(`Unknown option ${arg}`);
+    } else {
+      result._.push(arg);
+    }
+    i += 1;
+  }
+
+  positionalNames.forEach((name, idx) => {
+    if (result._[idx] != null) result[name] = result._[idx];
+  });
+
+  return result;
+}
+
+function needsValue(key) {
+  return key === 'last' || key === 'command' || key === 'cwd' || key === 'adapter';
+}
+
+function assignFlag(result, key, value) {
+  switch (key) {
+    case 'local':
+      result.local = Boolean(value);
+      break;
+    case 'redact':
+      result.redact = Boolean(value);
+      break;
+    case 'md':
+      result.md = Boolean(value);
+      break;
+    case 'json':
+      result.json = Boolean(value);
+      break;
+    case 'last':
+      result.last = Number(value);
+      if (Number.isNaN(result.last) || result.last < 0) {
+        throw new Error(`Invalid --last value: ${value}`);
+      }
+      break;
+    case 'command':
+      result.command = String(value);
+      break;
+    case 'cwd':
+      result.cwd = String(value);
+      break;
+    case 'adapter':
+      result.adapter = String(value);
+      break;
+    case 'help':
+      result.help = true;
+      break;
+    default:
+      throw new Error(`Unknown option --${key}`);
+  }
+}
+
+module.exports = { run, parseArgs, USAGE };
