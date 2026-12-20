@@ -23,7 +23,11 @@ const AGENT_INSTRUCTIONS = [
   'Your proposal must:',
   '1. Name the waste pattern(s) it prevents (re-reads, noisy shell dumps, exploration thrash, search spam, etc.).',
   '2. Stay minimal — one focused rule (or at most two).',
-  '3. Explain how to verify the gain: re-run a comparable task, then `tokenprof compare <before-session> <after-session>`.',
+  '3. Write every proposed rule, filename, heading, and instruction in **English only**, even if this brief or the surrounding conversation is in another language.',
+  '4. Make the rule **generalist and reusable** across future sessions of this project. Treat the sessions below as evidence of recurring waste patterns, not as a script for those specific tasks.',
+  '5. Do not encode one-off task details (a single feature, ticket, file, or command) unless they represent a durable project convention that will apply to later work.',
+  '6. Prefer pattern-level guidance (how to explore, how to re-read, how to run noisy commands) over session-specific checklists. Session-specific rules rarely save tokens on later prompts.',
+  '7. Explain how to verify the gain: re-run a comparable task, then `tokenprof compare <before-session> <after-session>`.',
 ].join('\n');
 
 /**
@@ -194,8 +198,14 @@ function buildOptimizePrompt(analyses, options = {}) {
   lines.push('## Scope');
   if (sessionId) {
     lines.push(`- Target session: \`${sessionId}\``);
+    lines.push(
+      '- This brief is scoped to one session as **evidence**. Still write a generalist English rule that should help later, different tasks in this repository.'
+    );
   } else {
     lines.push(`- Recent sessions analyzed: **${metrics.sessions}**`);
+    lines.push(
+      '- Treat these sessions as evidence of recurring waste. Propose rules that should still help on later, different tasks in this repository.'
+    );
   }
   if (!list.length) {
     lines.push('- No session data found. Install hooks with `tokenprof init`, run an agent session, then re-run `tokenprof optimize`.');
@@ -259,6 +269,9 @@ function buildOptimizePrompt(analyses, options = {}) {
   if (lines[lines.length - 1] !== '') lines.push('');
 
   lines.push('## Concrete offenders (deduplicated, highest impact first)');
+  lines.push(
+    'These files and commands are **examples** of waste patterns. Generalize them into reusable rules; do not write a rule that only applies to these specific paths or commands unless they are durable project conventions.'
+  );
   if (!offenders.length) {
     lines.push('_No concrete file/shell offenders above thresholds._');
   } else {

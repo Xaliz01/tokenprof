@@ -535,5 +535,7 @@ describe('waste impact estimates', () => {
 
     const advice = adviseFromSessions([analysis]);
     assert.ok(typeof advice.cache_read_share_pct === 'number');
+    assert.ok(Array.isArray(advice.bottlenecks[0].session_ids));
+    assert.ok(advice.bottlenecks[0].session_ids.includes(analysis.session_id));
   });
 });

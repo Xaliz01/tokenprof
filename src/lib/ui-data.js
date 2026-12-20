@@ -90,6 +90,10 @@ function buildUiData(options = {}) {
     };
   });
   let advise = adviseFromSessions(analyses);
+  let adviseBySession = {};
+  for (const a of analyses) {
+    adviseBySession[a.session_id] = adviseFromSessions([a]);
+  }
 
   const repoName = path.basename(workspaceRoot);
 
@@ -105,6 +109,11 @@ function buildUiData(options = {}) {
       return redacted;
     });
     advise = redactor.redactObject(advise);
+    const redactedBySession = {};
+    for (const [id, sessionAdvise] of Object.entries(adviseBySession)) {
+      redactedBySession[id] = redactor.redactObject(sessionAdvise);
+    }
+    adviseBySession = redactedBySession;
   }
 
   const details = {};
@@ -140,6 +149,7 @@ function buildUiData(options = {}) {
     sessions: summaries,
     details,
     advise,
+    advise_by_session: adviseBySession,
   };
 }
 

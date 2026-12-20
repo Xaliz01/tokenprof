@@ -77,6 +77,9 @@ describe('optimize prompt generation', () => {
     assert.match(prompt, /## Top waste drivers/);
     assert.match(prompt, /## Concrete offenders/);
     assert.match(prompt, /## How to close the loop/);
+    assert.match(prompt, /English only/);
+    assert.match(prompt, /generalist and reusable/);
+    assert.match(prompt, /examples.*waste patterns/i);
     assert.ok(prompt.length < 12_000, 'prompt should stay compact');
   });
 
@@ -86,6 +89,7 @@ describe('optimize prompt generation', () => {
     const prompt = buildOptimizePrompt(one, { sessionId: one[0].session_id });
     assert.match(prompt, /Target session/);
     assert.match(prompt, new RegExp(one[0].session_id));
+    assert.match(prompt, /generalist English rule/);
     assert.doesNotMatch(prompt, /\| Session \| Cost \|/);
   });
 
