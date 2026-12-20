@@ -132,6 +132,11 @@ describe('tokenprof ui', () => {
     assert.match(res.body, /advise_by_session/);
     assert.match(res.body, /function renderTurns/);
     assert.match(res.body, /panel-header">Turns/);
+    assert.match(res.body, /Before and after the first write/);
+    assert.match(res.body, /compare-summary/);
+    assert.match(res.body, /toLocaleString/);
+    assert.match(res.body, /function displaySignalMessage/);
+    assert.match(res.body, /displaySignalMessage\(s\.message/);
   });
 
   it('GET /api/data returns sessions, details, and advise', async () => {

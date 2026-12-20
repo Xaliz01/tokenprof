@@ -216,17 +216,96 @@
     }
     .session-id {
       font-family: var(--font-mono);
-      font-size: 12px;
-      margin-bottom: 4px;
+      font-size: 13px;
+      font-weight: 600;
       word-break: break-all;
+    }
+    .session-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 4px;
+    }
+    .session-cost {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      white-space: nowrap;
     }
     .session-meta {
       display: flex;
       flex-wrap: wrap;
       gap: 6px 10px;
+      color: var(--text);
+      font-size: 12px;
+    }
+    .session-sub {
+      margin-top: 4px;
       color: var(--text-muted);
       font-size: 12px;
+    }
+    .waste-pill {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-weight: 600;
+    }
+    .waste-pill.none {
+      background: transparent;
+      color: var(--text-muted);
+      font-weight: 500;
+      padding: 0;
+    }
+    .session-title {
       font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+      margin-bottom: 4px;
+      word-break: break-all;
+    }
+    .stat-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin: 14px 0 10px;
+    }
+    .stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .stat-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 4px;
+    }
+    .stat-value {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .token-detail {
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    .compare-summary {
+      margin: 0 0 14px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .compare-table td.num, .compare-table th.num { text-align: right; }
+    .turn-id {
+      display: block;
+      color: var(--text-muted);
+      font-size: 11px;
+      margin-top: 2px;
     }
     .section-title {
       font-size: 13px;
@@ -248,13 +327,14 @@
     .hbar > span { display: block; height: 100%; min-width: 0; }
     .bar-row {
       display: grid;
-      grid-template-columns: 72px 1fr 48px;
+      grid-template-columns: 72px 1fr 88px;
       gap: 10px;
       align-items: center;
       margin-bottom: 8px;
       font-family: var(--font-mono);
       font-size: 12px;
     }
+    .bar-count { text-align: right; color: var(--text-muted); }
     .bar-track {
       height: 10px;
       background: var(--bg);
@@ -365,11 +445,7 @@
       min-width: 220px;
       flex: 1;
     }
-    .compare-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px;
-    }
+    .compare-grid { display: block; }
     .delta-card {
       border: 1px solid var(--border);
       border-radius: var(--radius);
@@ -461,6 +537,7 @@
       .layout-split { grid-template-columns: 1fr; }
       .session-list { max-height: 280px; }
       .header-actions { margin-left: 0; width: 100%; }
+      .stat-row { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -650,7 +727,12 @@
     return html;
   }
 
-  /** Match CLI/Markdown impact cells: est. ~1.93M / est. ~$1.5524 (exact count in title). */
+  /** Compact impact: about 1.93M tokens · about $1.5524 (exact count in title). */
+  /** Waste messages already carry a CLI suffix; the card shows impact separately. */
+  function displaySignalMessage(message) {
+    return String(message || '').replace(/\s*\(est\. ~[^)]+\)\.?\s*$/, '');
+  }
+
   function formatImpact(impact) {
     if (!impact) return '—';
     var parts = [];
@@ -660,12 +742,12 @@
     if (tokens != null) {
       var n = Math.round(Number(tokens) || 0);
       parts.push(
-        '<span ' + tokenTip(n) + '>est. ~' + escapeHtml(formatCompactTokens(n)) + '</span>'
+        '<span ' + tokenTip(n) + '>about ' + escapeHtml(formatCompactTokens(n)) + ' tokens</span>'
       );
     }
-    if (impact.est_cost_fmt) parts.push('est. ~' + escapeHtml(String(impact.est_cost_fmt)));
-    else if (impact.est_cost != null) parts.push('est. ~' + escapeHtml(formatCost(impact.est_cost)));
-    return parts.length ? parts.join(' / ') : '—';
+    if (impact.est_cost_fmt) parts.push('about ' + escapeHtml(String(impact.est_cost_fmt)));
+    else if (impact.est_cost != null) parts.push('about ' + escapeHtml(formatCost(impact.est_cost)));
+    return parts.length ? parts.join(' · ') : '—';
   }
 
   function shortId(id) {
@@ -678,10 +760,22 @@
     try {
       var d = new Date(iso);
       if (Number.isNaN(d.getTime())) return String(iso);
-      return d.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, 'Z');
+      return d.toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
     } catch (e) {
       return String(iso);
     }
+  }
+
+  function turnSourceLabel(source) {
+    if (source === 'generation_id') return 'grouped by turn';
+    if (source === 'timestamp') return 'estimated from timing';
+    if (source === 'batch') return 'estimated from batches';
+    return '';
   }
 
   function setTheme(theme) {
@@ -833,7 +927,7 @@
     var items = [
       { label: 'Sessions', value: String(overview.total_sessions || 0) },
       { label: 'Est. cost', value: formatCost(overview.total_estimated_cost) },
-      { label: 'Avg cache-hit', value: formatPct(overview.avg_cache_hit_pct) },
+      { label: 'Avg cache hit', value: formatPct(overview.avg_cache_hit_pct) },
       { label: 'Tool calls', value: String(overview.total_tool_calls || 0) },
     ];
     el.kpiStrip.innerHTML = items.map(function (item) {
@@ -847,17 +941,23 @@
     el.sessionList.innerHTML = newestFirst.map(function (s) {
       var selected = s.session_id === state.selectedId ? ' selected' : '';
       var models = (s.models || []).join(', ') || '—';
+      var waste = Number(s.waste_count) || 0;
+      var wasteLabel = waste === 1 ? '1 waste signal' : waste + ' waste signals';
       return '<li><button type="button" class="session-item' + selected +
         '" data-session-id="' + escapeHtml(s.session_id) + '">' +
+        '<div class="session-row">' +
         '<div class="session-id">' + escapeHtml(shortId(s.session_id)) + '</div>' +
+        '<div class="session-cost">' + escapeHtml(s.estimated_cost_fmt || formatCost(s.estimated_cost)) + '</div>' +
+        '</div>' +
         '<div class="session-meta">' +
-        '<span>' + escapeHtml(formatWhen(s.started_at)) + '</span>' +
-        '<span>' + escapeHtml(s.duration || '—') + '</span>' +
-        '<span>' + escapeHtml(models) + '</span>' +
-        '<span>' + escapeHtml(s.estimated_cost_fmt || formatCost(s.estimated_cost)) + '</span>' +
-        '<span>cache ' + escapeHtml(formatPct(s.cache_read_share_pct)) + '</span>' +
-        '<span>tools ' + escapeHtml(String(s.total_tool_calls || 0)) + '</span>' +
-        '<span>waste ' + escapeHtml(String(s.waste_count || 0)) + '</span>' +
+        '<span class="waste-pill' + (waste ? '' : ' none') + '">' + escapeHtml(waste ? wasteLabel : 'No waste') + '</span>' +
+        '<span ' + tokenTip(s.input_tokens) + '>' + escapeHtml(formatCompactTokens(s.input_tokens)) + ' in</span>' +
+        '<span>' + escapeHtml(String(s.total_tool_calls || 0)) + ' tools</span>' +
+        '</div>' +
+        '<div class="session-sub">' +
+        escapeHtml(formatWhen(s.started_at)) + ' · ' +
+        escapeHtml(s.duration || '—') + ' · ' +
+        escapeHtml(models) + ' · cache ' + escapeHtml(formatPct(s.cache_read_share_pct)) +
         '</div></button></li>';
     }).join('');
   }
@@ -868,15 +968,15 @@
     var total = before + after;
     var beforePct = total ? (before / total) * 100 : 0;
     var afterPct = total ? (after / total) * 100 : 0;
-    return '<div class="panel"><div class="panel-header">Exploration vs Execution</div><div class="panel-body">' +
+    return '<div class="panel"><div class="panel-header">Before and after the first write</div><div class="panel-body">' +
       '<div class="hbar">' +
       '<span style="width:' + beforePct + '%;background:var(--bar-explore)"></span>' +
       '<span style="width:' + afterPct + '%;background:var(--bar-execute)"></span>' +
       '</div>' +
       '<div class="legend">' +
-      '<span><i style="background:var(--bar-explore)"></i>Before first Write ' +
-      escapeHtml(String(before)) + ' (' + escapeHtml(formatPct(exploration.before_pct)) + ')</span>' +
-      '<span><i style="background:var(--bar-execute)"></i>After ' +
+      '<span><i style="background:var(--bar-explore)"></i>Before first write ' +
+      escapeHtml(String(before)) + ' reads/searches (' + escapeHtml(formatPct(exploration.before_pct)) + ')</span>' +
+      '<span><i style="background:var(--bar-execute)"></i>After first write ' +
       escapeHtml(String(after)) + '</span>' +
       '</div></div></div>';
   }
@@ -890,9 +990,9 @@
       Shell: 'var(--bar-shell)',
       Edit: 'var(--accent)',
     };
-    var max = 1;
+    var total = 0;
     Object.keys(tools || {}).forEach(function (k) {
-      max = Math.max(max, Number(tools[k]) || 0);
+      total += Number(tools[k]) || 0;
     });
     var keys = order.filter(function (k) { return tools && tools[k]; });
     Object.keys(tools || {}).forEach(function (k) {
@@ -900,32 +1000,34 @@
     });
     var rows = keys.map(function (k) {
       var n = Number(tools[k]) || 0;
-      var pct = (n / max) * 100;
+      var pct = total ? (n / total) * 100 : 0;
       return '<div class="bar-row"><div>' + escapeHtml(k) + '</div>' +
         '<div class="bar-track"><div class="bar-fill" style="width:' + pct +
         '%;background:' + (colors[k] || 'var(--accent)') + '"></div></div>' +
-        '<div>' + escapeHtml(String(n)) + '</div></div>';
+        '<div class="bar-count">' + escapeHtml(String(n)) + ' · ' + escapeHtml(pct.toFixed(0)) + '%</div></div>';
     }).join('');
-    return '<div class="panel"><div class="panel-header">Tool Breakdown</div><div class="panel-body">' +
+    return '<div class="panel"><div class="panel-header">Tool calls</div><div class="panel-body">' +
       (rows || '<div class="status-line">No tool calls</div>') +
       '</div></div>';
   }
 
   function renderWaste(signals) {
+    if (!(signals || []).length) return '';
     var cards = (signals || []).map(function (s) {
       var sev = (s.severity || 'medium').toLowerCase();
       return '<div class="signal-card">' +
         '<div class="badge ' + escapeHtml(sev) + '">' + escapeHtml(sev) + '</div>' +
-        '<div class="signal-msg">' + escapeHtml(s.message || s.type || '') + '</div>' +
+        '<div class="signal-msg">' + escapeHtml(displaySignalMessage(s.message || s.type || '')) + '</div>' +
         '<div class="signal-impact">' + formatImpact(s.impact) + '</div>' +
         '</div>';
     }).join('');
-    return '<div class="panel"><div class="panel-header">Waste &amp; Loop Signals</div><div class="panel-body">' +
-      (cards ? '<div class="cards">' + cards + '</div>' : '<div class="status-line">No waste signals</div>') +
+    return '<div class="panel"><div class="panel-header">Waste</div><div class="panel-body">' +
+      '<div class="cards">' + cards + '</div>' +
       '</div></div>';
   }
 
   function renderHotFiles(files) {
+    if (!(files || []).length) return '';
     var rows = (files || []).map(function (f) {
       return '<tr>' +
         '<td class="mono">' + escapeHtml(f.path || '') + '</td>' +
@@ -935,12 +1037,13 @@
         '<td class="mono">' + formatImpact(f.impact) + '</td>' +
         '</tr>';
     }).join('');
-    return '<div class="panel"><div class="panel-header">Top Re-read Files</div><div class="panel-body" style="overflow:auto">' +
-      '<table class="data"><thead><tr><th>Path</th><th>Reads</th><th>Full/Sliced</th><th>Est. impact</th></tr></thead>' +
-      '<tbody>' + (rows || '<tr><td colspan="4">None</td></tr>') + '</tbody></table></div></div>';
+    return '<div class="panel"><div class="panel-header">Most re-read files</div><div class="panel-body" style="overflow:auto">' +
+      '<table class="data"><thead><tr><th>Path</th><th>Reads</th><th>Full / sliced</th><th>Estimated impact</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div></div>';
   }
 
   function renderVerboseShell(shells) {
+    if (!(shells || []).length) return '';
     var rows = (shells || []).map(function (s) {
       return '<tr>' +
         '<td class="mono">' + escapeHtml(s.command || '') + '</td>' +
@@ -950,9 +1053,9 @@
         '<td class="mono">' + formatImpact(s.impact) + '</td>' +
         '</tr>';
     }).join('');
-    return '<div class="panel"><div class="panel-header">Top Verbose Shell Commands</div><div class="panel-body" style="overflow:auto">' +
-      '<table class="data"><thead><tr><th>Command</th><th>Runs</th><th>Max output</th><th>Est. impact</th></tr></thead>' +
-      '<tbody>' + (rows || '<tr><td colspan="4">None</td></tr>') + '</tbody></table></div></div>';
+    return '<div class="panel"><div class="panel-header">Largest shell output</div><div class="panel-body" style="overflow:auto">' +
+      '<table class="data"><thead><tr><th>Command</th><th>Runs</th><th>Max output</th><th>Estimated impact</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div></div>';
   }
 
   function renderSessionDetail(detail, summary) {
@@ -960,22 +1063,29 @@
       el.sessionDetail.innerHTML = '<div class="panel"><div class="panel-body status-line">Select a session</div></div>';
       return;
     }
+    var metrics = detail.metrics || {};
+    var source = turnSourceLabel(detail.turn_source);
     var header =
       '<div class="panel"><div class="panel-body">' +
       '<div class="section-title">Selected session</div>' +
-      '<div class="mono" style="margin-bottom:8px">' + escapeHtml(detail.session_id) + '</div>' +
-      '<div class="session-meta">' +
-      '<span>' + escapeHtml(formatWhen(detail.started_at)) + ' → ' + escapeHtml(formatWhen(detail.ended_at)) + '</span>' +
-      '<span>' + escapeHtml(detail.duration || '—') + '</span>' +
-      '<span>' + escapeHtml((detail.models || []).join(', ') || '—') + '</span>' +
-      '<span>' + escapeHtml(detail.estimated_cost_fmt || formatCost(detail.estimated_cost)) + '</span>' +
-      '<span>tools ' + escapeHtml(String(detail.total_tool_calls || 0)) + '</span>' +
-      '<span>turns ' + escapeHtml(String(detail.total_llm_turns || 0)) +
-      (detail.turn_source ? ' (' + escapeHtml(detail.turn_source) + ')' : '') + '</span>' +
-      (detail.compactions ? '<span>compactions ' + escapeHtml(String(detail.compactions)) + '</span>' : '') +
+      '<div class="session-title">' + escapeHtml(detail.session_id) + '</div>' +
+      '<div class="session-sub">' +
+      escapeHtml(formatWhen(detail.started_at)) + ' → ' + escapeHtml(formatWhen(detail.ended_at)) +
+      ' · ' + escapeHtml(detail.duration || '—') +
+      ' · ' + escapeHtml((detail.models || []).join(', ') || '—') +
+      ' · ' + escapeHtml(String(detail.total_tool_calls || 0)) + ' tool calls' +
+      (detail.compactions ? ' · ' + escapeHtml(String(detail.compactions)) + ' compaction' + (detail.compactions === 1 ? '' : 's') : '') +
       '</div>' +
-      '<div class="mono" style="margin-top:10px;color:var(--text-muted)">Tokens: ' +
-      formatTokenSummaryHtml(detail.metrics || {}) +
+      '<div class="stat-row">' +
+      '<div class="stat"><div class="stat-label">Estimated cost</div><div class="stat-value">' +
+      escapeHtml(detail.estimated_cost_fmt || formatCost(detail.estimated_cost)) + '</div></div>' +
+      '<div class="stat"><div class="stat-label">Input tokens</div><div class="stat-value" ' +
+      tokenTip(metrics.input_tokens) + '>' + escapeHtml(formatCompactTokens(metrics.input_tokens)) + '</div></div>' +
+      '<div class="stat"><div class="stat-label">Turns</div><div class="stat-value">' +
+      escapeHtml(String(detail.total_llm_turns || 0)) + '</div></div>' +
+      '</div>' +
+      '<div class="token-detail">' + formatTokenSummaryHtml(metrics) +
+      (source ? ' · ' + escapeHtml(source) : '') +
       '</div>' +
       '<div class="session-actions">' +
       '<button type="button" id="sessionOptimizeBtn" data-session-id="' +
@@ -985,10 +1095,10 @@
 
     el.sessionDetail.innerHTML =
       header +
+      renderWaste(detail.waste_signals || []) +
+      renderTurns(detail) +
       renderExploration(detail.exploration || {}) +
       renderToolBreakdown(detail.tools || {}) +
-      renderTurns(detail) +
-      renderWaste(detail.waste_signals || []) +
       renderHotFiles(detail.hottest_files || []) +
       renderVerboseShell(detail.verbose_shell || []);
   }
@@ -998,20 +1108,28 @@
     if (!turns.length) return '';
     var rows = turns.map(function (turn) {
       var measured = Boolean(turn.measured);
-      var input = measured ? formatCompactTokens(turn.metrics && turn.metrics.input_tokens || 0) : 'unmeasured';
-      var cache = measured ? formatCompactTokens(turn.metrics && turn.metrics.cache_read_input_tokens || 0) : '—';
+      var inputTokens = turn.metrics && turn.metrics.input_tokens || 0;
+      var cacheTokens = turn.metrics && turn.metrics.cache_read_input_tokens || 0;
+      var input = measured
+        ? '<span ' + tokenTip(inputTokens) + '>' + escapeHtml(formatCompactTokens(inputTokens)) + '</span>'
+        : 'unmeasured';
+      var cache = measured
+        ? '<span ' + tokenTip(cacheTokens) + '>' + escapeHtml(formatCompactTokens(cacheTokens)) + '</span>'
+        : '—';
       var cost = turn.estimated_cost == null ? '—' : formatCost(turn.estimated_cost);
+      var turnId = turn.generation_id || '';
       return '<tr>' +
-        '<td class="mono">' + escapeHtml(String((turn.index || 0) + 1)) + '</td>' +
-        '<td class="mono">' + escapeHtml(turn.generation_id || '—') + '</td>' +
+        '<td class="mono">' + escapeHtml(String((turn.index || 0) + 1)) +
+        (turnId ? '<span class="turn-id" title="' + escapeHtml(turnId) + '">' + escapeHtml(shortId(turnId)) + '</span>' : '') +
+        '</td>' +
         '<td class="mono">' + escapeHtml(String(turn.tool_calls || 0)) + '</td>' +
-        '<td class="mono">' + escapeHtml(input) + '</td>' +
-        '<td class="mono">' + escapeHtml(cache) + '</td>' +
+        '<td class="mono">' + input + '</td>' +
+        '<td class="mono">' + cache + '</td>' +
         '<td class="mono">' + escapeHtml(cost) + '</td>' +
         '</tr>';
     }).join('');
     return '<div class="panel"><div class="panel-header">Turns</div><div class="panel-body" style="overflow:auto">' +
-      '<table class="data"><thead><tr><th>Turn</th><th>Generation</th><th>Tools</th><th>In</th><th>Cache read</th><th>Cost</th></tr></thead>' +
+      '<table class="data"><thead><tr><th>Turn</th><th>Tools</th><th>Input</th><th>Cache read</th><th>Cost</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div></div>';
   }
 
@@ -1073,7 +1191,7 @@
     function metric(label, av, bv, fmt, invert) {
       var da = Number(av) || 0;
       var db = Number(bv) || 0;
-      var delta = Math.round((db - da) * 1000) / 1000;
+      var delta = fmt === 'cost' ? (db - da) : Math.round((db - da) * 1000) / 1000;
       var deltaDisplay = fmt === 'cost'
         ? ((delta > 0 ? '+' : '') + formatCost(delta))
         : fmt === 'pct'
@@ -1092,21 +1210,45 @@
       var tip = fmt === 'tokens'
         ? ' title="' + escapeHtml(String(Math.round(delta))) + '"'
         : '';
-      return '<div class="delta-card">' +
-        '<div class="label">' + escapeHtml(label) + '</div>' +
-        '<div class="values"><span>A ' + formatSide(da, fmt) +
-        '</span><span>B ' + formatSide(db, fmt) +
-        '</span></div>' +
-        '<span class="delta-badge ' + cls + '"' + tip + '>' + escapeHtml(deltaDisplay) + '</span></div>';
+      return '<tr>' +
+        '<td>' + escapeHtml(label) + '</td>' +
+        '<td class="num mono">' + formatSide(da, fmt) + '</td>' +
+        '<td class="num mono">' + formatSide(db, fmt) + '</td>' +
+        '<td class="num"><span class="delta-badge ' + cls + '"' + tip + '>' + escapeHtml(deltaDisplay) + '</span></td>' +
+        '</tr>';
     }
 
     el.compareGrid.innerHTML =
+      '<p class="compare-summary">' + escapeHtml(compareVerdict(a, b)) + '</p>' +
+      '<div class="panel"><div class="panel-body" style="overflow:auto">' +
+      '<table class="data compare-table"><thead><tr>' +
+      '<th>Metric</th><th class="num">A · ' + escapeHtml(shortId(a.session_id)) + '</th>' +
+      '<th class="num">B · ' + escapeHtml(shortId(b.session_id)) + '</th>' +
+      '<th class="num">Change</th>' +
+      '</tr></thead><tbody>' +
       metric('Cost', a.estimated_cost, b.estimated_cost, 'cost', false) +
       metric('Input tokens', a.metrics && a.metrics.input_tokens, b.metrics && b.metrics.input_tokens, 'tokens', false) +
-      metric('Cache-hit %', a.metrics && a.metrics.cache_read_share_pct, b.metrics && b.metrics.cache_read_share_pct, 'pct', true) +
+      metric('Cache hit', a.metrics && a.metrics.cache_read_share_pct, b.metrics && b.metrics.cache_read_share_pct, 'pct', true) +
       metric('Tool calls', a.total_tool_calls, b.total_tool_calls, 'num', false) +
-      metric('Exploration %', a.exploration && a.exploration.before_pct, b.exploration && b.exploration.before_pct, 'pct', false) +
-      metric('Waste count', (a.waste_signals || []).length, (b.waste_signals || []).length, 'num', false);
+      metric('Reads before first write', a.exploration && a.exploration.before_pct, b.exploration && b.exploration.before_pct, 'pct', false) +
+      metric('Waste signals', (a.waste_signals || []).length, (b.waste_signals || []).length, 'num', false) +
+      '</tbody></table></div></div>';
+  }
+
+  function compareVerdict(a, b) {
+    var costA = Number(a.estimated_cost) || 0;
+    var costB = Number(b.estimated_cost) || 0;
+    var nameA = shortId(a.session_id);
+    var nameB = shortId(b.session_id);
+    if (costA === costB) return nameA + ' and ' + nameB + ' have the same estimated cost.';
+    var cheaper = costB < costA ? nameB : nameA;
+    var dearer = costB < costA ? nameA : nameB;
+    var base = costB < costA ? costA : costB;
+    var other = costB < costA ? costB : costA;
+    var pct = base ? Math.round(((base - other) / base) * 1000) / 10 : null;
+    var saved = formatCost(Math.abs(costA - costB));
+    if (pct == null) return cheaper + ' costs less than ' + dearer + ' (' + saved + ').';
+    return cheaper + ' costs ' + pct + '% less than ' + dearer + ' (' + saved + ').';
   }
 
   function fillAdviseSelect(sessions) {
@@ -1172,7 +1314,7 @@
       return '<div class="advise-card">' +
         '<div class="advise-rank">#' + escapeHtml(String(b.rank || '')) + '</div>' +
         '<div class="advise-title">' + escapeHtml(b.title || '') + '</div>' +
-        '<div class="advise-evidence"><strong>Evidence:</strong> ' + escapeHtml(b.evidence || '') + '</div>' +
+        '<div class="advise-evidence"><strong>Evidence:</strong> ' + escapeHtml(displaySignalMessage(b.evidence || '')) + '</div>' +
         '<div class="advise-try"><strong>Try next:</strong> ' + escapeHtml(b.experiment || '') + '</div>' +
         (b.impact ? '<div class="signal-impact">' + formatImpact(b.impact) + '</div>' : '') +
         renderAdviseSessionChips(b.session_ids) +
