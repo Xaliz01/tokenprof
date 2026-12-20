@@ -7,6 +7,7 @@ const { analyzeSession, compareSessions } = require('../lib/analyze');
 const { formatCompare } = require('../lib/format');
 const { createRedactor } = require('../lib/redact');
 const { resolveOutputTarget, writeCommandOutput } = require('../lib/output');
+const { sessionOutcome } = require('../lib/annotations');
 
 async function compareCommand(args) {
   const aId = args.sessionA || args._[0];
@@ -24,6 +25,28 @@ async function compareCommand(args) {
 
   if (!sessionA) throw new Error(`Session not found: ${aId}`);
   if (!sessionB) throw new Error(`Session not found: ${bId}`);
+
+  const outcomeA = sessionOutcome(workspaceRoot, sessionA.session_id);
+  const outcomeB = sessionOutcome(workspaceRoot, sessionB.session_id);
+  if (args.task) {
+    if (outcomeA.task_id !== args.task || outcomeB.task_id !== args.task) {
+      throw new Error(
+        `Both sessions must be marked with --task ${args.task} before a task comparison.`
+      );
+    }
+  }
+  if (args.requireSuccess) {
+    if (outcomeA.success !== true || outcomeB.success !== true) {
+      throw new Error(
+        'compare --require-success needs both sessions marked successful. Failed or unmarked runs are excluded.'
+      );
+    }
+    if (outcomeA.task_id && outcomeB.task_id && outcomeA.task_id !== outcomeB.task_id) {
+      throw new Error(
+        `Sessions belong to different tasks (${outcomeA.task_id} vs ${outcomeB.task_id}).`
+      );
+    }
+  }
 
   let analysisA = analyzeSession(sessionA, { workspaceRoot });
   let analysisB = analyzeSession(sessionB, { workspaceRoot });
@@ -43,6 +66,10 @@ async function compareCommand(args) {
   }
 
   const comparison = compareSessions(analysisA, analysisB);
+  comparison.task_id = outcomeA.task_id || outcomeB.task_id || null;
+  comparison.success_a = outcomeA.success;
+  comparison.success_b = outcomeB.success;
+  comparison.require_success = Boolean(args.requireSuccess);
   const target = resolveOutputTarget(args, { command: 'compare', workspaceRoot });
   const out = formatCompare(comparison, { md: target.md, json: target.json });
   if (target.outPath) {

@@ -32,9 +32,9 @@ async function hookCommand(argv) {
       adapterHintFlag ||
       (rest.includes('--adapter') ? rest[rest.indexOf('--adapter') + 1] : null) ||
       payload.adapter ||
-      'cursor';
+      null;
 
-    const adapter = resolveAdapter(eventName, adapterHint) || resolveAdapter(eventName, 'cursor');
+    const adapter = resolveAdapter(eventName, adapterHint);
     if (!adapter) return silentOk();
 
     const workspaceRoot = resolveWorkspaceRoot({
