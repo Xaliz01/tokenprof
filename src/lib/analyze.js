@@ -582,6 +582,11 @@ function adviseFromSessions(analyses) {
     maxShell: 0,
     shellImpact: null,
     repeatedReadFiles: new Map(),
+    explorationSessionIds: [],
+    largeShellSessionIds: [],
+    highCacheSessionIds: [],
+    highGrepSessionIds: [],
+    allSessionIds: [],
     cacheReadShare: 0,
     totalCost: 0,
     totalInput: 0,
@@ -593,6 +598,8 @@ function adviseFromSessions(analyses) {
   };
 
   for (const a of analyses) {
+    const sessionId = a.session_id || null;
+    if (sessionId) totals.allSessionIds.push(sessionId);
     totals.explorationBeforePct += a.exploration.before_pct || 0;
     totals.explorationBefore += a.exploration.before_first_write || 0;
     totals.totalCost += a.estimated_cost || 0;
@@ -601,10 +608,20 @@ function adviseFromSessions(analyses) {
     totals.totalCacheRead += a.metrics.cache_read_input_tokens || 0;
     totals.totalCalls += a.total_tool_calls || 0;
     totals.grepTotal += a.grep_count || 0;
-    if (a.grep_count >= 15) totals.highGrepSessions += 1;
+    if ((a.exploration.before_pct || 0) >= 55 && sessionId) {
+      totals.explorationSessionIds.push(sessionId);
+    }
+    if ((a.metrics?.cache_read_share_pct || 0) >= 40 && sessionId) {
+      totals.highCacheSessionIds.push(sessionId);
+    }
+    if (a.grep_count >= 15) {
+      totals.highGrepSessions += 1;
+      if (sessionId) totals.highGrepSessionIds.push(sessionId);
+    }
     if (a.largest_shell_output >= 5000) {
       totals.largeShellSessions += 1;
       totals.maxShell = Math.max(totals.maxShell, a.largest_shell_output);
+      if (sessionId) totals.largeShellSessionIds.push(sessionId);
       for (const sh of a.verbose_shell || []) {
         if (sh.max_output_chars >= 5000 && sh.impact) {
           totals.shellImpact = mergeImpacts(totals.shellImpact, sh.impact);
@@ -618,13 +635,21 @@ function adviseFromSessions(analyses) {
           sessions: 0,
           reads: 0,
           impact: null,
+          session_ids: [],
         };
         cur.sessions += 1;
         cur.reads += f.read_count;
+        if (sessionId && !cur.session_ids.includes(sessionId)) {
+          cur.session_ids.push(sessionId);
+        }
         if (f.impact) cur.impact = mergeImpacts(cur.impact, f.impact);
         totals.repeatedReadFiles.set(f.path, cur);
       }
     }
+  }
+
+  function sessionIdsOrAll(ids) {
+    return ids.length ? ids : totals.allSessionIds.slice();
   }
 
   const avgExplorationPct = Math.round((totals.explorationBeforePct / n) * 10) / 10;
@@ -644,6 +669,7 @@ function adviseFromSessions(analyses) {
       evidence: `Across ${n} session(s), ${avgExplorationPct}% of Read/Grep calls happened before the first Write (avg ${Math.round(totals.explorationBefore / n)} exploration calls).`,
       experiment:
         'Try a tighter brief: name the target files up front, or start with a single targeted Grep/Read before coding. Re-run and compare with `tokenprof compare`.',
+      session_ids: sessionIdsOrAll(totals.explorationSessionIds),
     });
   }
 
@@ -655,6 +681,7 @@ function adviseFromSessions(analyses) {
       evidence: `${totals.largeShellSessions}/${n} session(s) had shell outputs ≥5KB (largest ${Math.round(totals.maxShell / 1024)}KB)${formatImpactSuffix(totals.shellImpact)}.`,
       experiment:
         'Pipe shell commands through filters (`| tail`, `| rg`, `--quiet`) or write outputs to files and Read slices instead of dumping full logs into the agent context.',
+      session_ids: sessionIdsOrAll(totals.largeShellSessionIds),
     });
   }
 
@@ -675,6 +702,7 @@ function adviseFromSessions(analyses) {
       evidence: `"${top.path}" was read ${top.reads} times across ${top.sessions} session(s). ${hotFiles.length} hot file(s) detected${formatImpactSuffix(top.impact)}.`,
       experiment:
         'Keep a short working notes file the agent can append to, or ask it to Read with offset/limit once and reuse that context instead of full-file re-reads.',
+      session_ids: sessionIdsOrAll(top.session_ids || []),
     });
   }
 
@@ -686,6 +714,7 @@ function adviseFromSessions(analyses) {
       evidence: `Cache-hit rate is ${cacheShare}% of prompt tokens (cache-read / (uncached + cache-read)) across ${n} session(s); estimated spend ${formatCost(totals.totalCost)}.`,
       experiment:
         'Shorter sessions with clearer goals reduce turn count and cache churn. Compare a single focused session vs a long exploratory one with `tokenprof compare`.',
+      session_ids: sessionIdsOrAll(totals.highCacheSessionIds),
     });
   }
 
@@ -697,6 +726,7 @@ function adviseFromSessions(analyses) {
       evidence: `${totals.highGrepSessions}/${n} session(s) ran ≥15 Greps (avg ${Math.round(totals.grepTotal / n)} Greps/session).`,
       experiment:
         'Prefer one precise Grep with a tight path/glob, or point the agent at known entry files from your mental model of the repo.',
+      session_ids: sessionIdsOrAll(totals.highGrepSessionIds),
     });
   }
 
@@ -705,11 +735,12 @@ function adviseFromSessions(analyses) {
     if (impactDelta !== 0) return impactDelta;
     return b.score - a.score;
   });
-  const bottlenecks = candidates.slice(0, 4).map(({ title, evidence, experiment, impact }, i) => ({
+  const bottlenecks = candidates.slice(0, 4).map(({ title, evidence, experiment, impact, session_ids }, i) => ({
     rank: i + 1,
     title,
     evidence,
     experiment,
+    session_ids: session_ids || [],
     ...(impact ? { impact } : {}),
   }));
 
@@ -720,6 +751,7 @@ function adviseFromSessions(analyses) {
       evidence: `${n} session(s) look relatively efficient (avg exploration-before-write ${avgExplorationPct}%, total estimated cost ${formatCost(totals.totalCost)}).`,
       experiment:
         'Pick one workflow change (different model, tighter prompt, or fewer shell dumps) and A/B it with `tokenprof compare`.',
+      session_ids: totals.allSessionIds.slice(),
     });
   }
 

@@ -127,6 +127,9 @@ describe('tokenprof ui', () => {
     assert.doesNotMatch(res.body, /<script[^>]+src=["']https?:\/\//i);
     assert.doesNotMatch(res.body, /<link[^>]+href=["']https?:\/\//i);
     assert.doesNotMatch(res.body, /fonts\.googleapis|cdn\.|unpkg\.|jsdelivr/i);
+    assert.match(res.body, /id="adviseSession"/);
+    assert.match(res.body, /All sessions/);
+    assert.match(res.body, /advise_by_session/);
   });
 
   it('GET /api/data returns sessions, details, and advise', async () => {
@@ -149,6 +152,14 @@ describe('tokenprof ui', () => {
     assert.ok(Array.isArray(data.details['sess-alpha-11111111'].waste_signals));
     assert.ok(data.advise);
     assert.ok(Array.isArray(data.advise.bottlenecks));
+    assert.ok(data.advise_by_session);
+    assert.ok(data.advise_by_session['sess-alpha-11111111']);
+    assert.ok(Array.isArray(data.advise_by_session['sess-alpha-11111111'].bottlenecks));
+    assert.equal(data.advise_by_session['sess-alpha-11111111'].sessions_analyzed, 1);
+    assert.ok(
+      (data.advise.bottlenecks || []).every((b) => Array.isArray(b.session_ids)),
+      'aggregate advise bottlenecks list concerned sessions'
+    );
     assert.ok(data.overview.total_sessions >= 2);
     // Raw integers preserved in JSON API
     assert.equal(typeof data.details['sess-alpha-11111111'].metrics.input_tokens, 'number');

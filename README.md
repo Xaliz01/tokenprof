@@ -110,7 +110,7 @@ Aggregates recent sessions into the top 2–4 quantified bottlenecks with a conc
 
 ### `tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]`
 
-Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), and concrete offenders (`inspect`) sorted by estimated impact.
+Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), and concrete offenders (`inspect`) sorted by estimated impact. The prompt asks the model to write any proposed rule in **English only**, and to keep the rule **generalist** so it still saves tokens on later, different sessions of the project.
 
 ```bash
 tokenprof optimize                  # last 10 sessions → Markdown prompt on stdout
@@ -123,7 +123,7 @@ tokenprof optimize --redact -o      # → .tokenprof/reports/optimize-<timestamp
 
 ### `tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]`
 
-Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, and Advise tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`.
+Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, and Advise tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
 
 ```bash
 tokenprof ui

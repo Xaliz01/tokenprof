@@ -416,6 +416,20 @@
       margin-bottom: 6px;
     }
     .advise-try strong { color: var(--text); }
+    .advise-sessions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .advise-session-chip {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 3px 8px;
+    }
+    .advise-scope {
+      margin: 0 0 12px;
+    }
     .hidden { display: none !important; }
     .btn-copied {
       background: var(--ok-soft, rgba(34, 197, 94, 0.15)) !important;
@@ -507,6 +521,14 @@
       </section>
 
       <section id="viewAdvise" class="hidden">
+        <div class="compare-controls">
+          <label>Session
+            <select id="adviseSession" title="Filter Advise to one session, or show all sessions">
+              <option value="">All sessions</option>
+            </select>
+          </label>
+        </div>
+        <div class="status-line advise-scope" id="adviseScope"></div>
         <div class="advise-list" id="adviseList"></div>
       </section>
     </div>
@@ -523,6 +545,7 @@
     selectedId: null,
     tab: 'overview',
     redactPreference: false,
+    adviseSessionId: '',
   };
 
   var el = {
@@ -544,6 +567,8 @@
     compareB: document.getElementById('compareB'),
     compareGrid: document.getElementById('compareGrid'),
     adviseList: document.getElementById('adviseList'),
+    adviseSession: document.getElementById('adviseSession'),
+    adviseScope: document.getElementById('adviseScope'),
     statusLine: document.getElementById('statusLine'),
   };
 
@@ -1058,8 +1083,56 @@
       metric('Waste count', (a.waste_signals || []).length, (b.waste_signals || []).length, 'num', false);
   }
 
+  function fillAdviseSelect(sessions) {
+    var prev = state.adviseSessionId || '';
+    var newestFirst = (sessions || []).slice().reverse();
+    el.adviseSession.innerHTML = '<option value="">All sessions</option>' + newestFirst.map(function (s) {
+      return '<option value="' + escapeHtml(s.session_id) + '">' +
+        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost))) +
+        '</option>';
+    }).join('');
+    if (prev && newestFirst.some(function (s) { return s.session_id === prev; })) {
+      el.adviseSession.value = prev;
+      state.adviseSessionId = prev;
+    } else {
+      el.adviseSession.value = '';
+      state.adviseSessionId = '';
+    }
+  }
+
+  function currentAdvise() {
+    var data = state.data;
+    if (!data) return null;
+    var id = state.adviseSessionId;
+    if (id && data.advise_by_session && data.advise_by_session[id]) {
+      return data.advise_by_session[id];
+    }
+    return data.advise;
+  }
+
+  function renderAdviseSessionChips(sessionIds) {
+    var ids = sessionIds || [];
+    if (!ids.length) return '';
+    return '<div class="advise-sessions">' + ids.map(function (id) {
+      return '<button type="button" class="advise-session-chip" data-advise-session="' +
+        escapeHtml(id) + '" title="Show Advise for this session">' +
+        escapeHtml(shortId(id)) + '</button>';
+    }).join('') + '</div>';
+  }
+
   function renderAdvise() {
-    var advise = state.data && state.data.advise;
+    var data = state.data;
+    fillAdviseSelect(data && data.sessions);
+    var advise = currentAdvise();
+    var scopedId = state.adviseSessionId;
+    if (scopedId) {
+      el.adviseScope.textContent = 'Advice for session ' + scopedId;
+    } else if (data && data.sessions) {
+      el.adviseScope.textContent = 'Advice across ' + data.sessions.length +
+        ' session(s). Filter by session to see which run is concerned.';
+    } else {
+      el.adviseScope.textContent = '';
+    }
     if (!advise) {
       el.adviseList.innerHTML = '<div class="status-line">No advice available</div>';
       return;
@@ -1076,6 +1149,7 @@
         '<div class="advise-evidence"><strong>Evidence:</strong> ' + escapeHtml(b.evidence || '') + '</div>' +
         '<div class="advise-try"><strong>Try next:</strong> ' + escapeHtml(b.experiment || '') + '</div>' +
         (b.impact ? '<div class="signal-impact">' + formatImpact(b.impact) + '</div>' : '') +
+        renderAdviseSessionChips(b.session_ids) +
         '</div>';
     }).join('') || '<div class="status-line">No bottlenecks detected</div>';
   }
@@ -1142,6 +1216,16 @@
   });
   el.compareA.addEventListener('change', renderCompare);
   el.compareB.addEventListener('change', renderCompare);
+  el.adviseSession.addEventListener('change', function () {
+    state.adviseSessionId = el.adviseSession.value || '';
+    renderAdvise();
+  });
+  el.adviseList.addEventListener('click', function (ev) {
+    var btn = ev.target.closest('[data-advise-session]');
+    if (!btn) return;
+    state.adviseSessionId = btn.getAttribute('data-advise-session') || '';
+    renderAdvise();
+  });
 
   initTheme();
   fetchData();
