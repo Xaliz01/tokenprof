@@ -9,24 +9,37 @@ const { compareCommand } = require('./commands/compare');
 const { adviseCommand } = require('./commands/advise');
 const { optimizeCommand } = require('./commands/optimize');
 const { uiCommand } = require('./commands/ui');
+const { markCommand, checkCommand } = require('./commands/mark');
+const { benchCommand } = require('./commands/bench');
+const { ingestCommand } = require('./commands/ingest');
 
 const USAGE = `tokenprof — local-first token profiler for AI coding agents
 
 Usage:
-  tokenprof init [--local] [--command <cmd>]
-  tokenprof uninstall
+  tokenprof init [--local] [--command <cmd>] [--adapter cursor|claude-code]
+  tokenprof uninstall [--adapter cursor|claude-code]
+  tokenprof ingest [--adapter claude-code|codex]
   tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]
-  tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof compare <sessionA> <sessionB> [--require-success] [--task <id>] [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof mark <session-id> --task <id> --pass|--fail
+  tokenprof check <session-id> --task <id> --check "<command>"
+  tokenprof bench <init|record|report> [session-id] [--task <id>] [--json]
   tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]
   tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
-  tokenprof hook <event> [--root <dir>]   (invoked by agent hooks; reads JSON on stdin)
+  tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
 
 Options:
   --local          Install hooks using <process.execPath> <absolute bin path>
   --command <cmd>  Custom hook invocation command (overrides --local)
+  --adapter <id>   cursor (default), claude-code, or codex
   --root <dir>     Explicit workspace root for hook ingestion (embedded by init)
+  --task <id>      Task id for mark, check, compare, and bench record
+  --pass           mark: task succeeded
+  --fail           mark: task failed
+  --check <cmd>    check: command that exits 0 only when the task succeeded
+  --require-success  compare: both sessions must be marked successful
   --last N         Number of recent sessions (default: 10)
   --session <id>   optimize: target one session (id or prefix); else uses --last
   --copy           optimize: copy the prompt to the system clipboard
@@ -76,6 +89,14 @@ async function run(argv) {
       const args = parseArgs(rest, { positional: ['sessionA', 'sessionB'] });
       return compareCommand(args);
     }
+    case 'mark':
+      return markCommand(parseArgs(rest, { positional: ['sessionId'] }));
+    case 'check':
+      return checkCommand(parseArgs(rest, { positional: ['sessionId'] }));
+    case 'bench':
+      return benchCommand(parseArgs(rest, { positional: ['action', 'sessionId'] }));
+    case 'ingest':
+      return ingestCommand(parseArgs(rest));
     case 'advise':
       return adviseCommand(parseArgs(rest));
     case 'optimize':
@@ -107,6 +128,12 @@ function parseArgs(argv, options = {}) {
     out: null,
     port: null,
     file: null,
+    task: null,
+    pass: false,
+    fail: false,
+    check: null,
+    requireSuccess: false,
+    adapter: null,
   };
 
   let i = 0;
@@ -174,7 +201,9 @@ function needsValue(key) {
     key === 'root' ||
     key === 'port' ||
     key === 'file' ||
-    key === 'session'
+    key === 'session' ||
+    key === 'task' ||
+    key === 'check'
   );
 }
 
@@ -194,6 +223,21 @@ function assignFlag(result, key, value) {
       break;
     case 'copy':
       result.copy = Boolean(value);
+      break;
+    case 'pass':
+      result.pass = Boolean(value);
+      break;
+    case 'fail':
+      result.fail = Boolean(value);
+      break;
+    case 'require-success':
+      result.requireSuccess = Boolean(value);
+      break;
+    case 'task':
+      result.task = String(value);
+      break;
+    case 'check':
+      result.check = String(value);
       break;
     case 'no-open':
       result.noOpen = Boolean(value);

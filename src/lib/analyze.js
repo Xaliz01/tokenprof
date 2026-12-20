@@ -77,6 +77,28 @@ function displayPath(filePath, workspaceRoot) {
 /**
  * Aggregate token metrics from stop events (and any event carrying metrics).
  */
+function metricSourceEvents(session) {
+  const events = session.events || [];
+  const stops = events.filter((event) => event.type === 'stop' || event.event === 'stop');
+  const pool = stops.length ? stops : events;
+  const byGeneration = new Map();
+  const anonymous = [];
+
+  for (const event of pool) {
+    const metrics = event.metrics || event.token_metrics || null;
+    if (!metrics) continue;
+    const generationId = event.generation_id || null;
+    if (!generationId) {
+      anonymous.push(event);
+      continue;
+    }
+    // stop and afterAgentResponse report the same turn totals. Keep one.
+    byGeneration.set(generationId, event);
+  }
+
+  return [...byGeneration.values(), ...anonymous];
+}
+
 function collectTokenMetrics(session) {
   const totals = {
     input_tokens: 0,
@@ -87,7 +109,11 @@ function collectTokenMetrics(session) {
 
   let model = session.models && session.models[0] ? session.models[0] : null;
 
-  for (const event of session.events) {
+  for (const event of session.events || []) {
+    if (event.model) model = event.model;
+  }
+
+  for (const event of metricSourceEvents(session)) {
     if (event.model) model = event.model;
     const m = event.metrics || event.token_metrics || null;
     if (!m) continue;
@@ -124,7 +150,13 @@ function analyzeSession(session, options = {}) {
   const toolTimestamps = [];
 
   let idx = 0;
+  const callGenerationIds = [];
+  const compactAfterCall = [];
   for (const event of session.events) {
+    if (event.type === 'compact' || event.event === 'preCompact') {
+      compactAfterCall.push(idx);
+      continue;
+    }
     const isTool =
       event.type === 'tool' ||
       event.event === 'postToolUse' ||
@@ -137,6 +169,7 @@ function analyzeSession(session, options = {}) {
 
     totalToolCalls += 1;
     toolTimestamps.push(event.ts || event.timestamp || null);
+    callGenerationIds.push(event.generation_id || null);
     const name = event.tool || event.tool_name || (isShell ? 'Shell' : 'Unknown');
     const category = isShell ? 'Shell' : toolCategory(name);
     tools[category] = (tools[category] || 0) + 1;
@@ -209,18 +242,22 @@ function analyzeSession(session, options = {}) {
     idx += 1;
   }
 
-  // Group parallel tool calls into estimated LLM turns (not raw tool-call counts).
-  const turns = groupToolCallsIntoTurns(toolTimestamps);
+  // Prefer Cursor generation_id (one user turn). Fall back to timestamp batches.
+  const turns = groupSessionTurns(session, toolTimestamps, callGenerationIds);
   for (const s of shells) {
     const turnIdx = turns.turnIndexByCall[s.call_index] ?? s.call_index;
-    s.remaining_turns = remainingTurnsAfter(turnIdx, turns.totalTurns);
+    s.remaining_turns = remainingCarryTurns(turnIdx, turns.totalTurns, compactTurnIndexes(compactAfterCall, turns));
     s.remaining_steps = s.remaining_turns; // legacy alias
   }
   for (const entry of reads.values()) {
     if (entry.call_indexes.length >= 2) {
       const firstExtraCall = entry.call_indexes[1];
       const turnIdx = turns.turnIndexByCall[firstExtraCall] ?? firstExtraCall;
-      entry.remaining_turns_after_first_extra = remainingTurnsAfter(turnIdx, turns.totalTurns);
+      entry.remaining_turns_after_first_extra = remainingCarryTurns(
+        turnIdx,
+        turns.totalTurns,
+        compactTurnIndexes(compactAfterCall, turns)
+      );
     } else {
       entry.remaining_turns_after_first_extra = 0;
     }
@@ -387,6 +424,9 @@ function analyzeSession(session, options = {}) {
     estimated_cost_fmt: formatCost(metrics.estimated_cost),
     total_tool_calls: totalToolCalls,
     total_llm_turns: turns.totalTurns,
+    turn_source: turns.source,
+    turns: summarizeTurns(session, turns, callGenerationIds),
+    compactions: (session.events || []).filter((event) => event.type === 'compact' || event.event === 'preCompact').length,
     tools,
     exploration: {
       before_first_write: explorationBefore,
@@ -404,6 +444,75 @@ function analyzeSession(session, options = {}) {
     waste_signals: waste,
     largest_shell_output: verboseShell.length ? verboseShell[0].max_output_chars : 0,
   };
+}
+
+function groupSessionTurns(session, toolTimestamps, callGenerationIds) {
+  const ids = Array.isArray(callGenerationIds) ? callGenerationIds : [];
+  const known = ids.filter(Boolean);
+  if (known.length && known.length === ids.length) {
+    const order = [];
+    const indexById = new Map();
+    const turnIndexByCall = ids.map((id) => {
+      if (!indexById.has(id)) {
+        indexById.set(id, order.length);
+        order.push(id);
+      }
+      return indexById.get(id);
+    });
+    return {
+      turnIndexByCall,
+      totalTurns: order.length,
+      usedTimestamps: false,
+      source: 'generation_id',
+      generationIds: order,
+    };
+  }
+
+  const grouped = groupToolCallsIntoTurns(toolTimestamps);
+  return { ...grouped, source: grouped.usedTimestamps ? 'timestamp' : 'batch' };
+}
+
+function compactTurnIndexes(compactAfterCall, turns) {
+  const indexes = [];
+  for (const callCount of compactAfterCall || []) {
+    // Compaction recorded after `callCount` tool calls ends carry at that turn.
+    const callIndex = Math.max(0, callCount - 1);
+    const turnIdx = turns.turnIndexByCall[callIndex] ?? callIndex;
+    indexes.push(turnIdx);
+  }
+  return indexes;
+}
+
+function remainingCarryTurns(turnIndex, totalTurns, compactTurns) {
+  const t = Math.max(0, Math.round(Number(turnIndex) || 0));
+  let end = Math.max(0, Math.round(Number(totalTurns) || 0));
+  for (const compactAt of compactTurns || []) {
+    if (compactAt >= t && compactAt < end) end = compactAt + 1;
+  }
+  return Math.max(0, end - t - 1);
+}
+
+function summarizeTurns(session, turns, callGenerationIds) {
+  if (!turns || turns.source !== 'generation_id') return [];
+  const metricsByGeneration = new Map();
+  for (const event of metricSourceEvents(session)) {
+    if (event.generation_id) metricsByGeneration.set(event.generation_id, event);
+  }
+
+  return (turns.generationIds || []).map((generationId, index) => {
+    const event = metricsByGeneration.get(generationId);
+    const metrics = event ? event.metrics || event.token_metrics || null : null;
+    const billed = metrics ? collectTokenMetrics({ events: [event], models: session.models }) : null;
+    const toolCalls = (callGenerationIds || []).filter((id) => id === generationId).length;
+    return {
+      index,
+      generation_id: generationId,
+      tool_calls: toolCalls,
+      metrics: billed,
+      estimated_cost: billed ? billed.estimated_cost : null,
+      measured: Boolean(metrics),
+    };
+  });
 }
 
 function mergeImpacts(a, b) {

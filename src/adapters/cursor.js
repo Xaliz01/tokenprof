@@ -15,7 +15,7 @@ const { Adapter } = require('./base');
 class CursorAdapter extends Adapter {
   constructor() {
     super('cursor');
-    this.supportedEvents = ['postToolUse', 'afterShellExecution', 'stop'];
+    this.supportedEvents = ['postToolUse', 'afterShellExecution', 'stop', 'preCompact'];
   }
 
   normalize(eventName, payload, context) {
@@ -25,17 +25,35 @@ class CursorAdapter extends Adapter {
     const ts = pickTimestamp(payload, context.now);
     const model = pickModel(payload);
 
+    const generationId = pickGenerationId(payload);
+    const meta = { sessionId, generationId, ts, model, adapter: this.id };
+
     switch (eventName) {
       case 'postToolUse':
-        return normalizeToolUse(payload, { sessionId, ts, model, adapter: this.id });
+        return normalizeToolUse(payload, meta);
       case 'afterShellExecution':
-        return normalizeShell(payload, { sessionId, ts, model, adapter: this.id });
+        return normalizeShell(payload, meta);
       case 'stop':
-        return normalizeStop(payload, { sessionId, ts, model, adapter: this.id });
+        return normalizeStop(payload, meta);
+      case 'preCompact':
+        return normalizeCompact(payload, meta);
       default:
         return null;
     }
   }
+}
+
+function pickGenerationId(payload) {
+  return (
+    payload.generation_id ||
+    payload.generationId ||
+    null
+  );
+}
+
+function withGeneration(event, meta) {
+  if (meta.generationId) event.generation_id = String(meta.generationId);
+  return event;
 }
 
 function pickSessionId(payload) {
@@ -158,7 +176,23 @@ function normalizeToolUse(payload, meta) {
   const resultChars = pickResultChars(payload);
   if (resultChars != null) event.content_chars = resultChars;
 
-  return event;
+  return withGeneration(event, meta);
+}
+
+function decodedOutputChars(value) {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (typeof parsed === 'string') return parsed.length;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const parts = [parsed.stdout, parsed.stderr, parsed.content, parsed.output, parsed.text]
+      .filter((part) => typeof part === 'string');
+    if (!parts.length) return null;
+    return parts.reduce((sum, part) => sum + part.length, 0);
+  } catch {
+    return null;
+  }
 }
 
 function pickResultChars(payload) {
@@ -185,8 +219,13 @@ function pickResultChars(payload) {
     payload.output,
     payload.content,
   ];
+  // tool_output is often a JSON string; measure the decoded text the model saw
+  // when that string parses, otherwise use the raw length.
   for (const value of textCandidates) {
-    if (typeof value === 'string' && value.length > 0) return value.length;
+    if (typeof value === 'string' && value.length > 0) {
+      const decoded = decodedOutputChars(value);
+      return decoded != null ? decoded : value.length;
+    }
     if (value && typeof value === 'object') {
       if (typeof value.content === 'string') return value.content.length;
       if (typeof value.output === 'string') return value.output.length;
@@ -237,36 +276,62 @@ function normalizeShell(payload, meta) {
     payload.result?.exitCode ??
     null;
 
-  return {
-    adapter: meta.adapter,
-    event: 'afterShellExecution',
-    type: 'shell',
-    session_id: meta.sessionId,
-    ts: meta.ts,
-    model: meta.model,
-    tool: 'Shell',
-    command: String(command),
-    exit_code: exitCode == null ? null : Number(exitCode),
-    stdout_chars: Number(stdoutChars) || 0,
-    stderr_chars: Number(stderrChars) || 0,
-  };
+  return withGeneration(
+    {
+      adapter: meta.adapter,
+      event: 'afterShellExecution',
+      type: 'shell',
+      session_id: meta.sessionId,
+      ts: meta.ts,
+      model: meta.model,
+      tool: 'Shell',
+      command: String(command),
+      exit_code: exitCode == null ? null : Number(exitCode),
+      stdout_chars: Number(stdoutChars) || 0,
+      stderr_chars: Number(stderrChars) || 0,
+    },
+    meta
+  );
+}
+
+function normalizeCompact(payload, meta) {
+  const contextTokens = pickNum(payload, ['context_tokens', 'contextTokens']);
+  const windowSize = pickNum(payload, ['context_window_size', 'contextWindowSize']);
+  return withGeneration(
+    {
+      adapter: meta.adapter,
+      event: 'preCompact',
+      type: 'compact',
+      session_id: meta.sessionId,
+      ts: meta.ts,
+      model: meta.model,
+      trigger: payload.trigger || null,
+      context_tokens: contextTokens || null,
+      context_window_size: windowSize || null,
+      is_first_compaction: payload.is_first_compaction ?? payload.isFirstCompaction ?? null,
+    },
+    meta
+  );
 }
 
 function normalizeStop(payload, meta) {
   const metrics = extractTokenMetrics(payload);
   const models = collectModels(payload, meta.model);
 
-  return {
-    adapter: meta.adapter,
-    event: 'stop',
-    type: 'stop',
-    session_id: meta.sessionId,
-    ts: meta.ts,
-    model: models[0] || meta.model,
-    models,
-    metrics,
-    status: payload.status || payload.reason || payload.stop_reason || null,
-  };
+  return withGeneration(
+    {
+      adapter: meta.adapter,
+      event: 'stop',
+      type: 'stop',
+      session_id: meta.sessionId,
+      ts: meta.ts,
+      model: models[0] || meta.model,
+      models,
+      metrics,
+      status: payload.status || payload.reason || payload.stop_reason || null,
+    },
+    meta
+  );
 }
 
 function extractTokenMetrics(payload) {
@@ -346,8 +411,10 @@ module.exports = {
   CursorAdapter,
   // exported for tests
   pickSessionId,
+  pickGenerationId,
   normalizeToolUse,
   normalizeShell,
   normalizeStop,
+  normalizeCompact,
   extractTokenMetrics,
 };

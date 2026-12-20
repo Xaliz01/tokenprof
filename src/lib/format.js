@@ -209,6 +209,10 @@ function formatInspect(analysis, options = {}) {
   lines.push(bullet(`Estimated cost: ${analysis.estimated_cost_fmt}`));
   lines.push(bullet(formatTokenSummary(analysis.metrics)));
   lines.push(bullet(`Tool calls: ${analysis.total_tool_calls}`));
+  lines.push(bullet(`LLM turns: ${analysis.total_llm_turns || 0} (${analysis.turn_source || 'estimated'})`));
+  if (analysis.compactions) {
+    lines.push(bullet(`Compactions: ${analysis.compactions}`));
+  }
 
   const toolRows = Object.entries(analysis.tools || {}).map(([k, v]) => [k, String(v)]);
   if (toolRows.length) {
@@ -253,6 +257,20 @@ function formatInspect(analysis, options = {}) {
     lines.push(options.md ? mdTable(headers, rows) : terminalTable(headers, rows));
   }
 
+  if ((analysis.turns || []).length) {
+    lines.push(h3('Turns'));
+    const rows = analysis.turns.map((turn) => [
+      String(turn.index + 1),
+      turn.generation_id,
+      String(turn.tool_calls),
+      turn.measured ? formatCompactTokens(turn.metrics?.input_tokens || 0) : 'unmeasured',
+      turn.measured ? formatCompactTokens(turn.metrics?.cache_read_input_tokens || 0) : '-',
+      turn.estimated_cost == null ? '-' : String(turn.estimated_cost),
+    ]);
+    const headers = ['Turn', 'Generation', 'Tools', 'In', 'CacheR', 'Cost'];
+    lines.push(options.md ? mdTable(headers, rows) : terminalTable(headers, rows));
+  }
+
   if ((analysis.waste_signals || []).length) {
     lines.push(h3('Loop / waste signals'));
     for (const w of analysis.waste_signals) {
@@ -286,18 +304,22 @@ function formatCompare(comparison, options = {}) {
       '',
       `A models: ${(comparison.models_a || []).join(', ') || '-'}`,
       `B models: ${(comparison.models_b || []).join(', ') || '-'}`,
+      comparison.task_id ? `Task: ${comparison.task_id}` : null,
+      comparison.require_success ? 'Success gate: both sessions passed' : null,
       '',
       mdTable(headers, rows),
-    ].join('\n');
+    ].filter((line) => line != null).join('\n');
   }
 
   return [
     `Compare ${shortId(comparison.session_a)} vs ${shortId(comparison.session_b)}`,
     `A models: ${(comparison.models_a || []).join(', ') || '-'}`,
     `B models: ${(comparison.models_b || []).join(', ') || '-'}`,
+    comparison.task_id ? `Task: ${comparison.task_id}` : null,
+    comparison.require_success ? 'Success gate: both sessions passed' : null,
     '',
     terminalTable(headers, rows, ['left', 'right', 'right', 'right', 'right']),
-  ].join('\n');
+  ].filter((line) => line != null).join('\n');
 }
 
 function formatAdvise(advice, options = {}) {

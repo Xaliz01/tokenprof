@@ -28,7 +28,7 @@ npx tokenprof init --local
 npx tokenprof init --command '/usr/bin/node /path/to/tokenprof/bin/tokenprof.js hook'
 ```
 
-This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `stop`) and adds `.tokenprof/` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`). `--local` pins `process.execPath` so Cursor’s non-interactive shell doesn’t pick an older Node on `PATH`.
+This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `stop`, `preCompact`) and adds `.tokenprof/` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`). `--local` pins `process.execPath` so Cursor’s non-interactive shell doesn’t pick an older Node on `PATH`.
 
 Hooks never block the agent and never inject warnings into the conversation.
 
@@ -91,9 +91,19 @@ Command                     Runs  Max output         Est. impact
 npm test -- packages/...    2     15000 (14.6KB)     est. ~Nx / est. ~$Y
 ```
 
-### `tokenprof compare <sessionA> <sessionB> [--redact] [--md] [--json] [-o|--out [path]]`
+### `tokenprof compare <sessionA> <sessionB> [--require-success] [--task <id>] [--redact] [--md] [--json] [-o|--out [path]]`
 
 Side-by-side A/B benchmark with exact deltas and % changes (cost, tokens, tool counts, exploration-before-write, largest shell output, duration).
+
+`--require-success` refuses the comparison unless both sessions are marked successful. `--task <id>` also requires both sessions to carry that task id, so a cheaper failed run is not treated as a win.
+
+```bash
+tokenprof mark sess-a --task fix-login --pass
+tokenprof check sess-b --task fix-login --check "npm test"
+tokenprof compare sess-a sess-b --require-success --task fix-login
+```
+
+`check` runs the command in the repo and records success only when it exits 0. `mark` records a manual pass or fail.
 
 ```text
 Compare sess-alpha vs sess-beta
@@ -152,6 +162,34 @@ tokenprof advise — 2 session(s)
    Try next: Pipe shell commands through filters…
 ```
 
+### Turns, cache, and compaction
+
+When Cursor hooks include `generation_id`, `inspect` groups tool calls into real turns and shows the `stop` metrics for each turn. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary.
+
+`postToolUse.tool_output` is measured when present. If that field is a JSON string, tokenprof measures the decoded `content` / `stdout` text.
+
+### `tokenprof bench <init|record|report>`
+
+Manual regression bench for agent rules. `bench init` writes `tokenprof.bench.json`. After a session, `bench record <session> --task <id>` runs that task's `check` command. `bench report` compares the first successful run with the latest successful run and excludes failures from the cost delta.
+
+```bash
+tokenprof bench init
+tokenprof bench record sess-a --task example-task
+tokenprof bench report
+```
+
+### `tokenprof ingest [--adapter claude-code|codex]`
+
+Imports local Claude Code transcripts and Codex rollouts into `.tokenprof/sessions.jsonl`, using the same report, inspect, and compare commands. Claude usage is deduped by `message.id`. Codex keeps the last cumulative token snapshot.
+
+```bash
+tokenprof init --adapter claude-code
+tokenprof ingest --adapter claude-code
+tokenprof ingest --adapter codex
+```
+
+`TOKENPROF_CLAUDE_DIR` and `TOKENPROF_CODEX_DIR` override the default transcript locations.
+
 ## Writing reports with `--out` / `-o`
 
 `-o` / `--out` writes `report`, `inspect`, `compare`, `advise`, or `optimize` output to a file (parent directories are created automatically):
@@ -192,7 +230,7 @@ tokenprof inspect --redact --out
 
 ## Adapter architecture
 
-V1 ships a Cursor adapter (`src/adapters/cursor.js`). The profiler and CLI talk only to a normalized event shape, so future `claude-code` / `codex` adapters can register without changing core commands.
+Cursor is the default hook adapter. Claude Code hooks and transcript ingest, plus Codex rollout ingest, register beside it. The profiler and CLI talk only to a normalized event shape.
 
 ```text
 src/
@@ -200,7 +238,7 @@ src/
     base.js      # adapter contract
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
-  commands/      # init, uninstall, hook, report, inspect, compare, advise, optimize, ui
+  commands/      # init, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, optimize, ui
   lib/           # storage, pricing, redact, analyze, format, optimize, clipboard, hooks, ui-data
   ui/            # self-contained local dashboard HTML (no external assets)
 ```
