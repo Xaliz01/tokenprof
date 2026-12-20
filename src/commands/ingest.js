@@ -1,7 +1,7 @@
 'use strict';
 
 const { resolveWorkspaceRoot } = require('../lib/workspace');
-const { readEvents, appendEvent, ensureTokenprofDir } = require('../lib/storage');
+const { readEvents, writeEvents, ensureTokenprofDir } = require('../lib/storage');
 const { ingestClaudeTranscripts } = require('../adapters/claude-code');
 const { ingestCodexSessions } = require('../adapters/codex');
 const { estimateCost } = require('../lib/pricing');
@@ -22,23 +22,23 @@ async function ingestCommand(args) {
     throw new Error('ingest --adapter must be claude-code, codex, or omitted for both');
   }
 
-  const existing = new Set(
-    readEvents(workspaceRoot).map((event) => `${event.adapter}|${event.session_id}|${event.generation_id || ''}|${event.event}|${event.ts || ''}|${event.tool || ''}`)
+  const incomingSessions = new Set(
+    incoming.map((event) => `${event.adapter}|${event.session_id}`)
+  );
+  const kept = readEvents(workspaceRoot).filter(
+    (event) => !incomingSessions.has(`${event.adapter}|${event.session_id}`)
   );
 
-  let written = 0;
+  const writtenEvents = [];
   for (const event of incoming) {
-    const key = `${event.adapter}|${event.session_id}|${event.generation_id || ''}|${event.event}|${event.ts || ''}|${event.tool || ''}`;
-    if (existing.has(key)) continue;
     if (event.type === 'stop' && event.metrics) {
       event.estimated_cost = estimateCost(event.metrics, event.model);
     }
-    appendEvent(workspaceRoot, event);
-    existing.add(key);
-    written += 1;
+    writtenEvents.push(event);
   }
 
-  process.stdout.write(`Ingested ${written} event(s) into .tokenprof/sessions.jsonl\n`);
+  writeEvents(workspaceRoot, [...kept, ...writtenEvents]);
+  process.stdout.write(`Ingested ${writtenEvents.length} event(s) into .tokenprof/sessions.jsonl\n`);
 }
 
 module.exports = { ingestCommand };

@@ -125,12 +125,15 @@ function eventsFromCodexRollout(filePath) {
     const usage = lastUsage.usage;
     const input = Number(usage.input_tokens || usage.prompt_tokens) || 0;
     const cached = Number(usage.cached_input_tokens || usage.cache_read_input_tokens) || 0;
+    const lastCall = [...events].reverse().find((event) => event.type === 'tool' || event.type === 'shell');
     events.push({
       adapter: 'codex',
       event: 'stop',
       type: 'stop',
       session_id: lastUsage.session,
-      generation_id: `${sessionId}:final`,
+      // Codex rollouts only expose a cumulative snapshot. Attach it to the last
+      // tool turn so inspect can show a measured row instead of "unmeasured".
+      generation_id: lastCall?.generation_id || `${sessionId}:final`,
       ts: lastUsage.ts,
       model,
       models: model ? [model] : [],

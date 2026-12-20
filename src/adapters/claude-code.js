@@ -163,7 +163,9 @@ function eventsFromClaudeTranscript(filePath, sessionId) {
     }
     const ts = row.timestamp || null;
     const message = row.message || {};
-    const generationId = row.promptId || message.id || row.uuid || null;
+    // Usage is recorded per assistant message. Tool calls from that message
+    // must share message.id so inspect can attach the turn metrics.
+    const generationId = message.id || row.promptId || row.uuid || null;
 
     if (row.type === 'assistant' && Array.isArray(message.content)) {
       for (const block of message.content) {
@@ -176,6 +178,7 @@ function eventsFromClaudeTranscript(filePath, sessionId) {
           type: /bash|shell/i.test(tool) ? 'shell' : 'tool',
           session_id: sessionId,
           generation_id: generationId,
+          prompt_id: row.promptId || null,
           ts,
           model: message.model || null,
           tool: /bash|shell/i.test(tool) ? 'Shell' : tool,

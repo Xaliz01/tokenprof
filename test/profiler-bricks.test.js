@@ -191,6 +191,47 @@ describe('claude and codex ingest', () => {
 
     const analysis = analyzeSession(groupSessions(events)[0], {});
     assert.equal(analysis.metrics.input_tokens, 100);
+    assert.equal(read.generation_id, 'msg-1');
+    assert.equal(stops[0].generation_id, 'msg-1');
+    assert.equal(analysis.turns[0].measured, true);
+    assert.equal(analysis.turns[0].metrics.input_tokens, 100);
+  });
+
+  it('measures Claude turns when the transcript also carries a prompt id', () => {
+    const transcript = path.join(dir, 'prompt.jsonl');
+    const rows = [
+      {
+        type: 'assistant',
+        timestamp: '2026-04-01T00:00:01.000Z',
+        promptId: 'prompt-1',
+        message: {
+          id: 'msg-a',
+          model: 'claude-sonnet-4',
+          usage: { input_tokens: 40, output_tokens: 8, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 },
+          content: [{ type: 'tool_use', name: 'Read', input: { file_path: 'src/a.ts' } }],
+        },
+      },
+      {
+        type: 'assistant',
+        timestamp: '2026-04-01T00:00:04.000Z',
+        promptId: 'prompt-1',
+        message: {
+          id: 'msg-b',
+          model: 'claude-sonnet-4',
+          usage: { input_tokens: 60, output_tokens: 5, cache_read_input_tokens: 20, cache_creation_input_tokens: 0 },
+          content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }],
+        },
+      },
+    ];
+    fs.writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+    const events = eventsFromClaudeTranscript(transcript, 'sess');
+    const analysis = analyzeSession(groupSessions(events)[0], {});
+    assert.equal(analysis.metrics.input_tokens, 100);
+    assert.equal(analysis.turns.length, 2);
+    assert.deepEqual(analysis.turns.map((turn) => turn.generation_id), ['msg-a', 'msg-b']);
+    assert.equal(analysis.turns.every((turn) => turn.measured), true);
+    assert.equal(analysis.turns[0].metrics.input_tokens, 40);
+    assert.equal(analysis.turns[1].metrics.input_tokens, 60);
   });
 
   it('keeps the last Codex cumulative token snapshot', () => {
@@ -211,6 +252,40 @@ describe('claude and codex ingest', () => {
     const shell = parsed.events.find((event) => event.type === 'shell');
     assert.equal(shell.command, 'npm test');
     assert.ok(shell.stdout_chars > 0);
+    assert.equal(stops[0].generation_id, shell.generation_id);
+    const analysis = analyzeSession(groupSessions(parsed.events)[0], {});
+    assert.equal(analysis.turns.length, 1);
+    assert.equal(analysis.turns[0].measured, true);
+    assert.equal(analysis.turns[0].metrics.input_tokens, 250);
+  });
+
+  it('measures an older Codex snapshot stored as session:final', () => {
+    const analysis = analyzeSession({
+      session_id: 'rollout',
+      models: ['gpt-5'],
+      events: [
+        {
+          adapter: 'codex',
+          type: 'shell',
+          tool: 'Shell',
+          session_id: 'rollout',
+          generation_id: 'rollout:1',
+          command: 'npm test',
+          stdout_chars: 12,
+          ts: '2026-04-01T00:00:01.000Z',
+        },
+        {
+          adapter: 'codex',
+          type: 'stop',
+          session_id: 'rollout',
+          generation_id: 'rollout:final',
+          model: 'gpt-5',
+          metrics: { input_tokens: 250, output_tokens: 30, cache_read_input_tokens: 80, cache_creation_input_tokens: 0 },
+        },
+      ],
+    }, {});
+    assert.equal(analysis.turns[0].measured, true);
+    assert.equal(analysis.turns[0].metrics.input_tokens, 250);
   });
 
   it('ingests a Claude transcript directory into the workspace ledger', () => {
@@ -243,5 +318,15 @@ describe('claude and codex ingest', () => {
     const data = JSON.parse(report.stdout);
     assert.equal(data.sessions.length, 1);
     assert.equal(data.sessions[0].input_tokens, 12);
+
+    const again = runCli(['ingest', '--adapter', 'claude-code'], {
+      cwd: dir,
+      env: { TOKENPROF_CLAUDE_DIR: projects },
+    });
+    assert.equal(again.status, 0, again.stderr);
+    const reportAgain = runCli(['report', '--json'], { cwd: dir });
+    const againData = JSON.parse(reportAgain.stdout);
+    assert.equal(againData.sessions.length, 1);
+    assert.equal(againData.sessions[0].input_tokens, 12);
   });
 });

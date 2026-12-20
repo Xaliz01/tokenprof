@@ -18,6 +18,14 @@ function appendEvent(workspaceRoot, event) {
   return file;
 }
 
+function writeEvents(workspaceRoot, events) {
+  ensureTokenprofDir(workspaceRoot);
+  const file = sessionsPath(workspaceRoot);
+  const body = (events || []).map((event) => JSON.stringify(event)).join('\n');
+  fs.writeFileSync(file, body ? body + '\n' : '', 'utf8');
+  return file;
+}
+
 function readEvents(workspaceRoot) {
   const file = sessionsPath(workspaceRoot);
   if (!fs.existsSync(file)) return [];
@@ -121,6 +129,7 @@ function recentSessions(sessions, last = 10) {
 module.exports = {
   ensureTokenprofDir,
   appendEvent,
+  writeEvents,
   readEvents,
   groupSessions,
   findSession,

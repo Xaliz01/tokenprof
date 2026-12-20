@@ -130,6 +130,8 @@ describe('tokenprof ui', () => {
     assert.match(res.body, /id="adviseSession"/);
     assert.match(res.body, /All sessions/);
     assert.match(res.body, /advise_by_session/);
+    assert.match(res.body, /function renderTurns/);
+    assert.match(res.body, /panel-header">Turns/);
   });
 
   it('GET /api/data returns sessions, details, and advise', async () => {
@@ -150,6 +152,8 @@ describe('tokenprof ui', () => {
     assert.ok(Array.isArray(data.details['sess-alpha-11111111'].hottest_files));
     assert.ok(Array.isArray(data.details['sess-alpha-11111111'].verbose_shell));
     assert.ok(Array.isArray(data.details['sess-alpha-11111111'].waste_signals));
+    assert.ok(Array.isArray(data.details['sess-alpha-11111111'].turns));
+    assert.equal(typeof data.details['sess-alpha-11111111'].total_llm_turns, 'number');
     assert.ok(data.advise);
     assert.ok(Array.isArray(data.advise.bottlenecks));
     assert.ok(data.advise_by_session);

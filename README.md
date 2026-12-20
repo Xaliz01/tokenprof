@@ -164,7 +164,7 @@ tokenprof advise — 2 session(s)
 
 ### Turns, cache, and compaction
 
-When Cursor hooks include `generation_id`, `inspect` groups tool calls into real turns and shows the `stop` metrics for each turn. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary.
+When Cursor hooks include `generation_id`, `inspect` and the local dashboard group tool calls into real turns and show the `stop` metrics for each turn. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Codex rollouts attach the last cumulative token snapshot to the final tool turn.
 
 `postToolUse.tool_output` is measured when present. If that field is a JSON string, tokenprof measures the decoded `content` / `stdout` text.
 

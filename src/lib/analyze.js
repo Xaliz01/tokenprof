@@ -495,8 +495,19 @@ function remainingCarryTurns(turnIndex, totalTurns, compactTurns) {
 function summarizeTurns(session, turns, callGenerationIds) {
   if (!turns || turns.source !== 'generation_id') return [];
   const metricsByGeneration = new Map();
+  const turnIds = new Set(turns.generationIds || []);
+  const unmatched = [];
   for (const event of metricSourceEvents(session)) {
     if (event.generation_id) metricsByGeneration.set(event.generation_id, event);
+    if (!event.generation_id || !turnIds.has(event.generation_id)) unmatched.push(event);
+  }
+
+  // Older Codex ingests stored the cumulative snapshot as "<session>:final",
+  // which does not match any tool turn. Attach that single leftover snapshot
+  // to the last turn so the table is measured.
+  if (unmatched.length === 1 && (turns.generationIds || []).length) {
+    const lastId = turns.generationIds[turns.generationIds.length - 1];
+    if (!metricsByGeneration.has(lastId)) metricsByGeneration.set(lastId, unmatched[0]);
   }
 
   return (turns.generationIds || []).map((generationId, index) => {

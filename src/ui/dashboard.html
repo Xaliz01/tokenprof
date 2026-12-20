@@ -970,6 +970,9 @@
       '<span>' + escapeHtml((detail.models || []).join(', ') || '—') + '</span>' +
       '<span>' + escapeHtml(detail.estimated_cost_fmt || formatCost(detail.estimated_cost)) + '</span>' +
       '<span>tools ' + escapeHtml(String(detail.total_tool_calls || 0)) + '</span>' +
+      '<span>turns ' + escapeHtml(String(detail.total_llm_turns || 0)) +
+      (detail.turn_source ? ' (' + escapeHtml(detail.turn_source) + ')' : '') + '</span>' +
+      (detail.compactions ? '<span>compactions ' + escapeHtml(String(detail.compactions)) + '</span>' : '') +
       '</div>' +
       '<div class="mono" style="margin-top:10px;color:var(--text-muted)">Tokens: ' +
       formatTokenSummaryHtml(detail.metrics || {}) +
@@ -984,9 +987,32 @@
       header +
       renderExploration(detail.exploration || {}) +
       renderToolBreakdown(detail.tools || {}) +
+      renderTurns(detail) +
       renderWaste(detail.waste_signals || []) +
       renderHotFiles(detail.hottest_files || []) +
       renderVerboseShell(detail.verbose_shell || []);
+  }
+
+  function renderTurns(detail) {
+    var turns = detail.turns || [];
+    if (!turns.length) return '';
+    var rows = turns.map(function (turn) {
+      var measured = Boolean(turn.measured);
+      var input = measured ? formatCompactTokens(turn.metrics && turn.metrics.input_tokens || 0) : 'unmeasured';
+      var cache = measured ? formatCompactTokens(turn.metrics && turn.metrics.cache_read_input_tokens || 0) : '—';
+      var cost = turn.estimated_cost == null ? '—' : formatCost(turn.estimated_cost);
+      return '<tr>' +
+        '<td class="mono">' + escapeHtml(String((turn.index || 0) + 1)) + '</td>' +
+        '<td class="mono">' + escapeHtml(turn.generation_id || '—') + '</td>' +
+        '<td class="mono">' + escapeHtml(String(turn.tool_calls || 0)) + '</td>' +
+        '<td class="mono">' + escapeHtml(input) + '</td>' +
+        '<td class="mono">' + escapeHtml(cache) + '</td>' +
+        '<td class="mono">' + escapeHtml(cost) + '</td>' +
+        '</tr>';
+    }).join('');
+    return '<div class="panel"><div class="panel-header">Turns</div><div class="panel-body" style="overflow:auto">' +
+      '<table class="data"><thead><tr><th>Turn</th><th>Generation</th><th>Tools</th><th>In</th><th>Cache read</th><th>Cost</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div></div>';
   }
 
   function fillCompareSelects(sessions) {
