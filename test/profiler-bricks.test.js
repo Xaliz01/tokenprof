@@ -329,4 +329,165 @@ describe('claude and codex ingest', () => {
     assert.equal(againData.sessions.length, 1);
     assert.equal(againData.sessions[0].input_tokens, 12);
   });
+
+  it('matches parallel Claude tool results by tool_use_id', () => {
+    const transcript = path.join(dir, 'parallel.jsonl');
+    const rows = [
+      {
+        type: 'assistant',
+        timestamp: '2026-04-01T00:00:01.000Z',
+        message: {
+          id: 'msg-par',
+          model: 'claude-sonnet-4',
+          content: [
+            { type: 'tool_use', id: 'tool-a', name: 'Read', input: { file_path: 'a.ts' } },
+            { type: 'tool_use', id: 'tool-b', name: 'Read', input: { file_path: 'b.ts' } },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        timestamp: '2026-04-01T00:00:02.000Z',
+        message: {
+          content: [
+            { type: 'tool_result', tool_use_id: 'tool-b', content: 'bbbb' },
+            { type: 'tool_result', tool_use_id: 'tool-a', content: 'aaaaaaaa' },
+          ],
+        },
+      },
+    ];
+    fs.writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+    const events = eventsFromClaudeTranscript(transcript, 'sess');
+    const a = events.find((event) => event.path === 'a.ts');
+    const b = events.find((event) => event.path === 'b.ts');
+    assert.equal(a.content_chars, 8);
+    assert.equal(b.content_chars, 4);
+  });
+
+  it('records a Claude PostToolUse hook when --adapter is omitted', () => {
+    const result = runCli(['hook', 'PostToolUse', '--root', dir], {
+      cwd: dir,
+      input: JSON.stringify({
+        session_id: 'claude-live',
+        prompt_id: 'prompt-live',
+        tool_name: 'Read',
+        tool_input: { file_path: 'src/a.ts' },
+        tool_response: { content: 'hello' },
+      }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const events = fs.readFileSync(path.join(dir, '.tokenprof', 'sessions.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.equal(events.length, 1);
+    assert.equal(events[0].adapter, 'claude-code');
+    assert.equal(events[0].generation_id, 'prompt-live');
+    assert.equal(events[0].content_chars, 5);
+  });
+
+  it('reads Claude Stop usage from transcript_path and keys it by prompt_id', () => {
+    const transcript = path.join(dir, 'live.jsonl');
+    fs.writeFileSync(
+      transcript,
+      JSON.stringify({
+        type: 'assistant',
+        timestamp: '2026-04-01T00:00:01.000Z',
+        promptId: 'prompt-live',
+        message: {
+          id: 'msg-live',
+          model: 'claude-sonnet-4',
+          usage: { input_tokens: 80, output_tokens: 12, cache_read_input_tokens: 20, cache_creation_input_tokens: 0 },
+          content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: { file_path: 'src/a.ts' } }],
+        },
+      }) + '\n'
+    );
+
+    assert.equal(runCli(['hook', 'PostToolUse', '--adapter', 'claude-code', '--root', dir], {
+      cwd: dir,
+      input: JSON.stringify({
+        session_id: 'claude-live',
+        prompt_id: 'prompt-live',
+        tool_name: 'Read',
+        tool_input: { file_path: 'src/a.ts' },
+        tool_response: { content: 'hello' },
+      }),
+    }).status, 0);
+
+    const stop = runCli(['hook', 'Stop', '--adapter', 'claude-code', '--root', dir], {
+      cwd: dir,
+      input: JSON.stringify({
+        session_id: 'claude-live',
+        prompt_id: 'prompt-live',
+        transcript_path: transcript,
+        cwd: dir,
+      }),
+    });
+    assert.equal(stop.status, 0, stop.stderr);
+
+    const inspect = runCli(['inspect', 'claude-live', '--json'], { cwd: dir });
+    assert.equal(inspect.status, 0, inspect.stderr);
+    const data = JSON.parse(inspect.stdout);
+    assert.equal(data.metrics.input_tokens, 80);
+    assert.equal(data.turns.length, 1);
+    assert.equal(data.turns[0].generation_id, 'prompt-live');
+    assert.equal(data.turns[0].measured, true);
+    assert.equal(data.turns[0].metrics.input_tokens, 80);
+  });
+
+  it('does not mark a Claude Stop as measured when usage is missing', () => {
+    assert.equal(runCli(['hook', 'PostToolUse', '--adapter', 'claude-code', '--root', dir], {
+      cwd: dir,
+      input: JSON.stringify({
+        session_id: 'claude-empty',
+        prompt_id: 'prompt-empty',
+        tool_name: 'Read',
+        tool_input: { file_path: 'src/a.ts' },
+        tool_response: { content: 'hello' },
+      }),
+    }).status, 0);
+
+    const stop = runCli(['hook', 'Stop', '--adapter', 'claude-code', '--root', dir], {
+      cwd: dir,
+      input: JSON.stringify({
+        session_id: 'claude-empty',
+        prompt_id: 'prompt-empty',
+        cwd: dir,
+      }),
+    });
+    assert.equal(stop.status, 0, stop.stderr);
+
+    const inspect = runCli(['inspect', 'claude-empty', '--json'], { cwd: dir });
+    assert.equal(inspect.status, 0, inspect.stderr);
+    const data = JSON.parse(inspect.stdout);
+    assert.equal(data.turns.length, 1);
+    assert.equal(data.turns[0].measured, false);
+    assert.equal(data.metrics.input_tokens, 0);
+  });
+
+  it('skips Codex rollouts with a missing or foreign cwd', () => {
+    const sessions = path.join(dir, 'codex-sessions');
+    fs.mkdirSync(sessions, { recursive: true });
+    const writeRollout = (name, cwd) => {
+      const rows = [
+        { type: 'session_meta', payload: { ...(cwd ? { cwd } : {}), model: 'gpt-5' } },
+        { type: 'function_call', payload: { type: 'function_call', name: 'shell', arguments: '{"command":"echo hi"}', session_id: name } },
+        { payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 9, output_tokens: 1 } } } },
+      ];
+      fs.writeFileSync(path.join(sessions, `${name}.jsonl`), rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+    };
+    writeRollout('match', dir);
+    writeRollout('missing', null);
+    writeRollout('foreign', path.join(dir, 'other-workspace'));
+
+    const result = runCli(['ingest', '--adapter', 'codex'], {
+      cwd: dir,
+      env: { TOKENPROF_CODEX_DIR: sessions },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const report = runCli(['report', '--json'], { cwd: dir });
+    const data = JSON.parse(report.stdout);
+    assert.equal(data.sessions.length, 1);
+    assert.equal(data.sessions[0].session_id, 'match');
+  });
 });

@@ -68,6 +68,8 @@ function normalizeClaudeTool(payload, meta) {
     event.tool = 'Shell';
   }
 
+  if (payload.tool_use_id) event.tool_use_id = String(payload.tool_use_id);
+
   const response = payload.tool_response;
   const chars = responseChars(response);
   if (chars != null) {
@@ -82,8 +84,105 @@ function normalizeClaudeTool(payload, meta) {
   return event;
 }
 
+function usageFrom(source) {
+  if (!source || typeof source !== 'object') return null;
+  const usage = source.usage || source.token_usage || source;
+  if (!usage || typeof usage !== 'object') return null;
+  const metrics = {
+    input_tokens: Number(usage.input_tokens) || 0,
+    output_tokens: Number(usage.output_tokens) || 0,
+    cache_read_input_tokens: Number(usage.cache_read_input_tokens) || 0,
+    cache_creation_input_tokens: Number(usage.cache_creation_input_tokens) || 0,
+  };
+  const present = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+    .some((key) => usage[key] != null && Number.isFinite(Number(usage[key])));
+  return present ? metrics : null;
+}
+
+function resolveTranscriptPath(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  if (raw.startsWith('~/')) {
+    const home = process.env.HOME || process.env.USERPROFILE || '';
+    return path.join(home, raw.slice(2));
+  }
+  return raw;
+}
+
+function stopEvent(meta, metrics, extra = {}) {
+  return {
+    adapter: meta.adapter,
+    event: 'Stop',
+    type: 'stop',
+    session_id: meta.sessionId,
+    generation_id: extra.generation_id || meta.generationId,
+    prompt_id: extra.prompt_id || meta.generationId || null,
+    ts: extra.ts || meta.ts,
+    model: extra.model || meta.model,
+    models: extra.model || meta.model ? [extra.model || meta.model] : [],
+    metrics,
+    status: extra.status || null,
+  };
+}
+
+/**
+ * Live Claude Stop hooks do not include token usage. The transcript does,
+ * grouped here by prompt id so it matches the prompt_id on live tool hooks.
+ */
+function liveStopsFromTranscript(filePath, meta) {
+  const resolved = resolveTranscriptPath(filePath);
+  if (!resolved || !fs.existsSync(resolved)) return [];
+  const events = eventsFromClaudeTranscript(resolved, meta.sessionId);
+  const stops = events.filter((event) => event.type === 'stop' && event.metrics);
+  const anyPromptId = stops.some((event) => event.prompt_id);
+  const byPrompt = new Map();
+  for (const event of stops) {
+    // Live tool hooks key turns by prompt_id. A single transcript message with
+    // no prompt id still belongs to the Stop hook's prompt_id.
+    const key = event.prompt_id
+      || (!anyPromptId && stops.length === 1 && meta.generationId)
+      || event.generation_id;
+    if (!key) continue;
+    const current = byPrompt.get(key) || {
+      metrics: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+      },
+      model: event.model || meta.model,
+      ts: event.ts || meta.ts,
+    };
+    current.metrics.input_tokens += Number(event.metrics.input_tokens) || 0;
+    current.metrics.output_tokens += Number(event.metrics.output_tokens) || 0;
+    current.metrics.cache_read_input_tokens += Number(event.metrics.cache_read_input_tokens) || 0;
+    current.metrics.cache_creation_input_tokens += Number(event.metrics.cache_creation_input_tokens) || 0;
+    if (event.model) current.model = event.model;
+    if (event.ts) current.ts = event.ts;
+    byPrompt.set(key, current);
+  }
+  return [...byPrompt.entries()].map(([promptId, row]) =>
+    stopEvent(meta, row.metrics, {
+      generation_id: promptId,
+      prompt_id: promptId,
+      model: row.model,
+      ts: row.ts,
+      status: 'completed',
+    })
+  );
+}
+
 function normalizeClaudeStop(payload, meta) {
-  const usage = payload.usage || payload.token_usage || {};
+  const direct = usageFrom(payload);
+  if (direct) {
+    return stopEvent(meta, direct, {
+      status: payload.stop_hook_active ? 'continued' : 'completed',
+    });
+  }
+
+  const fromTranscript = liveStopsFromTranscript(payload.transcript_path || payload.transcriptPath, meta);
+  if (fromTranscript.length) return fromTranscript;
+
+  // Keep the stop marker, but do not invent a measured zero-token turn.
   return {
     adapter: meta.adapter,
     event: 'Stop',
@@ -93,14 +192,17 @@ function normalizeClaudeStop(payload, meta) {
     ts: meta.ts,
     model: meta.model,
     models: meta.model ? [meta.model] : [],
-    metrics: {
-      input_tokens: Number(usage.input_tokens) || 0,
-      output_tokens: Number(usage.output_tokens) || 0,
-      cache_read_input_tokens: Number(usage.cache_read_input_tokens) || 0,
-      cache_creation_input_tokens: Number(usage.cache_creation_input_tokens) || 0,
-    },
     status: payload.stop_hook_active ? 'continued' : 'completed',
   };
+}
+
+function attachToolSize(event, chars) {
+  if (event.type === 'shell') {
+    event.stdout_chars = chars;
+    event.stderr_chars = 0;
+  } else {
+    event.content_chars = chars;
+  }
 }
 
 function responseChars(response) {
@@ -188,6 +290,7 @@ function eventsFromClaudeTranscript(filePath, sessionId) {
         if (input.limit != null) event.limit = Number(input.limit);
         if (input.pattern) event.pattern = String(input.pattern);
         if (input.command) event.command = String(input.command);
+        if (block.id) event.tool_use_id = String(block.id);
         events.push(event);
       }
 
@@ -201,6 +304,7 @@ function eventsFromClaudeTranscript(filePath, sessionId) {
           type: 'stop',
           session_id: sessionId,
           generation_id: messageId,
+          prompt_id: row.promptId || null,
           ts,
           model: message.model || null,
           models: message.model ? [message.model] : [],
@@ -219,18 +323,25 @@ function eventsFromClaudeTranscript(filePath, sessionId) {
         if (!block || block.type !== 'tool_result') continue;
         const chars = responseChars(block.content);
         if (chars == null) continue;
-        // Attach size to the latest tool/shell event that has no size yet.
+        const targetId = block.tool_use_id || block.toolUseId || null;
+        let attached = false;
+        if (targetId) {
+          for (let i = events.length - 1; i >= 0; i -= 1) {
+            const prev = events[i];
+            if (prev.tool_use_id !== String(targetId)) continue;
+            attachToolSize(prev, chars);
+            attached = true;
+            break;
+          }
+        }
+        if (attached) continue;
+        // Older transcripts omit tool_use_id. Fall back to the latest unsized tool.
         for (let i = events.length - 1; i >= 0; i -= 1) {
           const prev = events[i];
           if (prev.session_id !== sessionId) continue;
           if (prev.type !== 'tool' && prev.type !== 'shell') continue;
           if (prev.content_chars != null || prev.stdout_chars != null) continue;
-          if (prev.type === 'shell') {
-            prev.stdout_chars = chars;
-            prev.stderr_chars = 0;
-          } else {
-            prev.content_chars = chars;
-          }
+          attachToolSize(prev, chars);
           break;
         }
       }

@@ -521,9 +521,15 @@ function summarizeTurns(session, turns, callGenerationIds) {
       tool_calls: toolCalls,
       metrics: billed,
       estimated_cost: billed ? billed.estimated_cost : null,
-      measured: Boolean(metrics),
+      measured: Boolean(metrics) && hasTokenUsage(metrics),
     };
   });
+}
+
+function hasTokenUsage(metrics) {
+  if (!metrics) return false;
+  return ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+    .some((key) => Number(metrics[key]) > 0);
 }
 
 function mergeImpacts(a, b) {

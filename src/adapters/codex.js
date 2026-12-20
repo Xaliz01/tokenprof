@@ -34,7 +34,8 @@ function ingestCodexSessions(workspaceRoot) {
   const wanted = path.resolve(workspaceRoot);
   for (const file of files) {
     const parsed = eventsFromCodexRollout(file);
-    if (parsed.cwd && path.resolve(parsed.cwd) !== wanted) continue;
+    // A rollout without cwd cannot be attributed to this workspace.
+    if (!parsed.cwd || path.resolve(parsed.cwd) !== wanted) continue;
     events.push(...parsed.events);
   }
   return events;
