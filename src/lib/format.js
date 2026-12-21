@@ -19,6 +19,9 @@ function formatCompactTokens(n) {
  * Example: "5.10M in (128k uncached · 4.97M cache read) · 37.9k out (97.5% cache hit)"
  */
 function formatTokenSummary(metrics, options = {}) {
+  if (metrics && metrics.measured === false) {
+    return options.withLabel === false ? 'unmeasured' : 'Tokens: unmeasured';
+  }
   const m = metrics || {};
   const input = m.input_tokens ?? 0;
   const uncached = m.uncached_input_tokens ?? input;
@@ -139,10 +142,10 @@ function formatReport(summaries, options = {}) {
       formatTs(s.started_at),
       s.duration || '',
       (s.models || []).join(',') || '-',
-      s.estimated_cost_fmt || String(s.estimated_cost ?? 0),
-      formatCompactTokens(s.input_tokens ?? 0),
-      formatCompactTokens(s.cache_read_input_tokens ?? 0),
-      formatCompactTokens(s.output_tokens ?? 0),
+      s.measured === false ? 'unmeasured' : s.estimated_cost_fmt || String(s.estimated_cost ?? 0),
+      s.measured === false ? 'unmeasured' : formatCompactTokens(s.input_tokens ?? 0),
+      s.measured === false ? '-' : formatCompactTokens(s.cache_read_input_tokens ?? 0),
+      s.measured === false ? '-' : formatCompactTokens(s.output_tokens ?? 0),
       toolStr || '-',
       waste ? String(waste) : '-',
     ];
@@ -212,6 +215,16 @@ function formatInspect(analysis, options = {}) {
   lines.push(bullet(`LLM turns: ${analysis.total_llm_turns || 0} (${analysis.turn_source || 'estimated'})`));
   if (analysis.compactions) {
     lines.push(bullet(`Compactions: ${analysis.compactions}`));
+  }
+  const sub = analysis.subagents || {};
+  if (sub.started || sub.stopped) {
+    const types = (sub.types || []).length ? ` (${sub.types.join(', ')})` : '';
+    lines.push(
+      bullet(
+        `Subagents: ${sub.started || 0} started, ${sub.stopped || 0} stopped${types}` +
+          (sub.unmeasured ? `; ${sub.unmeasured} without token counts from Cursor` : '')
+      )
+    );
   }
 
   const toolRows = Object.entries(analysis.tools || {}).map(([k, v]) => [k, String(v)]);

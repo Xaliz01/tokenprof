@@ -127,7 +127,7 @@ function buildUiData(options = {}) {
   let cacheN = 0;
   for (const a of analyses) {
     const pct = a.metrics?.cache_read_share_pct;
-    if (typeof pct === 'number' && !Number.isNaN(pct)) {
+    if (a.measured !== false && typeof pct === 'number' && !Number.isNaN(pct)) {
       cacheSum += pct;
       cacheN += 1;
     }

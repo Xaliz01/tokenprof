@@ -74,26 +74,74 @@ function displayPath(filePath, workspaceRoot) {
   return toRepoRelativePath(filePath, workspaceRoot);
 }
 
+function eventMetrics(event) {
+  return (event && (event.metrics || event.token_metrics)) || null;
+}
+
+function isParentTokenEvent(event) {
+  return (
+    event.type === 'stop' ||
+    event.event === 'stop' ||
+    event.event === 'afterAgentResponse'
+  );
+}
+
+function isSubagentTokenEvent(event) {
+  return event.type === 'subagent_stop' || event.event === 'subagentStop';
+}
+
+function isLinkedSubagentEvent(event) {
+  return Boolean(
+    event.subagent_id ||
+      event.source_conversation_id ||
+      (event.parent_conversation_id &&
+        event.source_conversation_id &&
+        event.parent_conversation_id !== event.source_conversation_id)
+  );
+}
+
+function metricDedupeKey(event) {
+  const generationId = event.generation_id || null;
+  if (isSubagentTokenEvent(event) || isLinkedSubagentEvent(event)) {
+    const child = event.subagent_id || event.source_conversation_id || 'subagent';
+    return `subagent:${child}:${generationId || event.ts || ''}`;
+  }
+  return generationId;
+}
+
+function preferMetricEvent(current, next) {
+  if (!current) return next;
+  const currentUsage = hasTokenUsage(eventMetrics(current));
+  const nextUsage = hasTokenUsage(eventMetrics(next));
+  if (currentUsage && !nextUsage) return current;
+  if (nextUsage && !currentUsage) return next;
+  return next;
+}
+
 /**
- * Aggregate token metrics from stop events (and any event carrying metrics).
+ * Aggregate token metrics from stop / afterAgentResponse events.
+ * Subagent token payloads, when Cursor eventually sends them, are added
+ * under a distinct key so they do not replace the parent turn.
  */
 function metricSourceEvents(session) {
   const events = session.events || [];
-  const stops = events.filter((event) => event.type === 'stop' || event.event === 'stop');
-  const pool = stops.length ? stops : events;
+  const parentStops = events.filter(isParentTokenEvent);
+  const subagentStops = events.filter((event) => isSubagentTokenEvent(event) && eventMetrics(event));
+  const pool = parentStops.length ? [...parentStops, ...subagentStops] : events;
   const byGeneration = new Map();
   const anonymous = [];
 
   for (const event of pool) {
-    const metrics = event.metrics || event.token_metrics || null;
+    const metrics = eventMetrics(event);
     if (!metrics) continue;
-    const generationId = event.generation_id || null;
-    if (!generationId) {
+    const key = metricDedupeKey(event);
+    if (!key) {
       anonymous.push(event);
       continue;
     }
-    // stop and afterAgentResponse report the same turn totals. Keep one.
-    byGeneration.set(generationId, event);
+    // stop and afterAgentResponse report the same parent-turn totals. Keep one,
+    // preferring the payload that actually includes usage.
+    byGeneration.set(key, preferMetricEvent(byGeneration.get(key), event));
   }
 
   return [...byGeneration.values(), ...anonymous];
@@ -125,12 +173,14 @@ function collectTokenMetrics(session) {
 
   const billed = resolveBillableTokens(totals);
   const cost = estimateCost(totals, model);
+  const sources = metricSourceEvents(session);
   return {
     ...totals,
     uncached_input_tokens: billed.uncached_input_tokens,
     input_inclusive_of_cache: billed.input_inclusive_of_cache,
     cache_read_share_pct: cacheReadSharePercent(totals),
     estimated_cost: cost,
+    measured: sources.length > 0,
     model,
   };
 }
@@ -420,8 +470,10 @@ function analyzeSession(session, options = {}) {
     models: session.models || [],
     adapter: session.adapter || null,
     metrics,
+    measured: Boolean(metrics.measured),
     estimated_cost: metrics.estimated_cost,
-    estimated_cost_fmt: formatCost(metrics.estimated_cost),
+    estimated_cost_fmt: metrics.measured ? formatCost(metrics.estimated_cost) : 'unmeasured',
+    subagents: summarizeSubagents(session),
     total_tool_calls: totalToolCalls,
     total_llm_turns: turns.totalTurns,
     turn_source: turns.source,
@@ -498,6 +550,7 @@ function summarizeTurns(session, turns, callGenerationIds) {
   const turnIds = new Set(turns.generationIds || []);
   const unmatched = [];
   for (const event of metricSourceEvents(session)) {
+    if (isSubagentTokenEvent(event) || isLinkedSubagentEvent(event)) continue;
     if (event.generation_id) metricsByGeneration.set(event.generation_id, event);
     if (!event.generation_id || !turnIds.has(event.generation_id)) unmatched.push(event);
   }
@@ -530,6 +583,21 @@ function hasTokenUsage(metrics) {
   if (!metrics) return false;
   return ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
     .some((key) => Number(metrics[key]) > 0);
+}
+
+function summarizeSubagents(session) {
+  const starts = [];
+  const stops = [];
+  for (const event of session.events || []) {
+    if (event.type === 'subagent_start' || event.event === 'subagentStart') starts.push(event);
+    if (event.type === 'subagent_stop' || event.event === 'subagentStop') stops.push(event);
+  }
+  return {
+    started: starts.length,
+    stopped: stops.length,
+    unmeasured: stops.filter((event) => !eventMetrics(event)).length,
+    types: [...new Set([...starts, ...stops].map((event) => event.subagent_type).filter(Boolean))],
+  };
 }
 
 function mergeImpacts(a, b) {
@@ -633,6 +701,7 @@ function summarizeForReport(analysis) {
     models: analysis.models,
     estimated_cost: analysis.estimated_cost,
     estimated_cost_fmt: analysis.estimated_cost_fmt,
+    measured: Boolean(analysis.measured),
     input_tokens: analysis.metrics.input_tokens,
     uncached_input_tokens: analysis.metrics.uncached_input_tokens,
     cache_read_input_tokens: analysis.metrics.cache_read_input_tokens,
@@ -895,6 +964,7 @@ module.exports = {
   compareSessions,
   adviseFromSessions,
   collectTokenMetrics,
+  metricSourceEvents,
   toolCategory,
   durationMs,
   formatDuration,

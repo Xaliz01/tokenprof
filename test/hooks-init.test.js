@@ -29,12 +29,18 @@ describe('init / uninstall', () => {
     assert.equal(data.version, 1);
     assert.ok(Array.isArray(data.hooks.postToolUse));
     assert.ok(Array.isArray(data.hooks.afterShellExecution));
+    assert.ok(Array.isArray(data.hooks.afterAgentResponse));
     assert.ok(Array.isArray(data.hooks.stop));
     assert.ok(Array.isArray(data.hooks.preCompact));
+    assert.ok(Array.isArray(data.hooks.subagentStart));
+    assert.ok(Array.isArray(data.hooks.subagentStop));
     assert.ok(data.hooks.postToolUse.every(isTokenprofHook));
     assert.match(data.hooks.postToolUse[0].command, /tokenprof hook postToolUse/);
     assert.match(data.hooks.stop[0].command, /tokenprof hook stop/);
+    assert.match(data.hooks.afterAgentResponse[0].command, /tokenprof hook afterAgentResponse/);
     assert.match(data.hooks.preCompact[0].command, /tokenprof hook preCompact/);
+    assert.match(data.hooks.subagentStart[0].command, /tokenprof hook subagentStart/);
+    assert.match(data.hooks.subagentStop[0].command, /tokenprof hook subagentStop/);
   });
 
   it('merges safely with existing non-tokenprof hooks', () => {
@@ -82,7 +88,7 @@ describe('init / uninstall', () => {
     const result = runCli(['init'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
     const data = readHooksJson(dir);
-    for (const event of ['postToolUse', 'afterShellExecution', 'stop', 'preCompact']) {
+    for (const event of ['postToolUse', 'afterShellExecution', 'afterAgentResponse', 'stop', 'preCompact', 'subagentStart', 'subagentStop']) {
       const cmd = data.hooks[event][0].command;
       assert.match(cmd, new RegExp(`tokenprof hook ${event}`));
       assert.match(cmd, /--root /);
