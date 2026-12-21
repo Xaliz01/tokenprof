@@ -141,7 +141,9 @@ tokenprof optimize --verdict sess-a sess-b --task fix-login
 
 ### `tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]`
 
-Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, and Advise tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
+Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, Advise, and Optimize tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
+
+Overview shows whether each session is marked pass, fail, or unmarked. Compare shows the same success-gated verdict as `tokenprof optimize --verdict`: GAIN, NO GAIN, or INVALID. The Optimize tab lists the project conventions used by the prompt, checks existing `.cursor/rules` files against the optimize quality bar, and summarizes bench runs when they exist. Marking a session and recording a bench run stay CLI actions, so the dashboard remains read-only.
 
 ```bash
 tokenprof ui
@@ -247,7 +249,7 @@ src/
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
   commands/      # init, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, optimize, ui
-  lib/           # storage, pricing, redact, analyze, format, optimize, optimize-verdict, rule-check, project-conventions, clipboard, hooks, ui-data
+  lib/           # storage, pricing, redact, analyze, format, optimize, optimize-verdict, rule-check, project-conventions, clipboard, hooks, ui-data, ui-loop
   ui/            # self-contained local dashboard HTML (no external assets)
 ```
 

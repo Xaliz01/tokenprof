@@ -506,6 +506,73 @@
     .advise-scope {
       margin: 0 0 12px;
     }
+    .outcome-pill {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 12px;
+    }
+    .outcome-pill.pass { background: var(--ok-soft); color: var(--ok); }
+    .outcome-pill.fail { background: var(--danger-soft); color: var(--danger); }
+    .outcome-pill.unmarked { background: var(--bg); color: var(--text-muted); border: 1px solid var(--border); }
+    .verdict-banner {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      background: var(--bg-elevated);
+    }
+    .verdict-banner.gain { border-color: var(--ok); background: var(--ok-soft); }
+    .verdict-banner.no_gain { border-color: var(--warn); background: var(--warn-soft); }
+    .verdict-banner.invalid { border-color: var(--danger); background: var(--danger-soft); }
+    .verdict-title {
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .verdict-detail, .verdict-reasons {
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    .verdict-reasons { margin: 8px 0 0; padding-left: 18px; }
+    .loop-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .loop-list {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--text);
+    }
+    .loop-list li { margin-bottom: 6px; }
+    .rule-check {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      background: var(--bg);
+    }
+    .rule-check.pass { border-color: var(--ok); }
+    .rule-check.fail { border-color: var(--danger); }
+    .prompt-preview {
+      margin: 0;
+      max-height: 220px;
+      overflow: auto;
+      white-space: pre-wrap;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .loop-note {
+      color: var(--text-muted);
+      font-size: 13px;
+      margin: 0 0 14px;
+    }
     .hidden { display: none !important; }
     .btn-copied {
       background: var(--ok-soft, rgba(34, 197, 94, 0.15)) !important;
@@ -538,6 +605,7 @@
       .session-list { max-height: 280px; }
       .header-actions { margin-left: 0; width: 100%; }
       .stat-row { grid-template-columns: 1fr; }
+      .loop-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -560,6 +628,7 @@
           <button type="button" class="active-tab" data-tab="overview" id="tabOverview">Overview</button>
           <button type="button" data-tab="compare" id="tabCompare">Compare</button>
           <button type="button" data-tab="advise" id="tabAdvise">Advise</button>
+          <button type="button" data-tab="optimize" id="tabOptimize">Optimize</button>
         </div>
       </div>
     </header>
@@ -571,6 +640,7 @@
       <p>Install passive hooks, run a coding agent session, then hit Refresh. Data stays local in <span class="mono">.tokenprof/sessions.jsonl</span>.</p>
       <code>tokenprof init</code>
       <p class="status-line" style="margin-top:16px">Then: tokenprof report · inspect · advise · optimize · ui</p>
+      <p class="status-line">Mark a successful run with tokenprof mark or tokenprof check before comparing a gain.</p>
     </div>
 
     <div id="mainContent">
@@ -608,6 +678,11 @@
         <div class="status-line advise-scope" id="adviseScope"></div>
         <div class="advise-list" id="adviseList"></div>
       </section>
+
+      <section id="viewOptimize" class="hidden">
+        <p class="loop-note">What tokenprof optimize uses for this repository. Copy the prompt, check a generated rule, then compare two successful sessions.</p>
+        <div class="loop-grid" id="optimizeGrid"></div>
+      </section>
     </div>
 
     <div class="status-line" id="statusLine"></div>
@@ -623,6 +698,9 @@
     tab: 'overview',
     redactPreference: false,
     adviseSessionId: '',
+    verdictSeq: 0,
+    optimizePrompt: '',
+    optimizePromptKey: '',
   };
 
   var el = {
@@ -640,6 +718,8 @@
     viewOverview: document.getElementById('viewOverview'),
     viewCompare: document.getElementById('viewCompare'),
     viewAdvise: document.getElementById('viewAdvise'),
+    viewOptimize: document.getElementById('viewOptimize'),
+    optimizeGrid: document.getElementById('optimizeGrid'),
     compareA: document.getElementById('compareA'),
     compareB: document.getElementById('compareB'),
     compareGrid: document.getElementById('compareGrid'),
@@ -892,6 +972,8 @@
       .then(function (data) {
         clearError();
         state.data = data;
+        state.optimizePrompt = '';
+        state.optimizePromptKey = '';
         if (data.redact_locked) {
           el.redactToggle.checked = true;
           el.redactToggle.disabled = true;
@@ -922,6 +1004,9 @@
     el.viewOverview.classList.toggle('hidden', tab !== 'overview');
     el.viewCompare.classList.toggle('hidden', tab !== 'compare');
     el.viewAdvise.classList.toggle('hidden', tab !== 'advise');
+    el.viewOptimize.classList.toggle('hidden', tab !== 'optimize');
+    if (tab === 'optimize') loadOptimizePreview();
+    if (tab === 'compare') renderCompare();
   }
 
   function renderKpis(overview) {
@@ -935,6 +1020,22 @@
       return '<div class="kpi"><div class="kpi-label">' + escapeHtml(item.label) +
         '</div><div class="kpi-value">' + escapeHtml(item.value) + '</div></div>';
     }).join('');
+  }
+
+  function outcomePill(outcome) {
+    var stateName = !outcome || outcome.success == null ? 'unmarked' : outcome.success ? 'pass' : 'fail';
+    var label = stateName === 'pass' ? 'pass' : stateName === 'fail' ? 'fail' : 'unmarked';
+    if (outcome && outcome.task_id) label += ' · ' + outcome.task_id;
+    return '<span class="outcome-pill ' + stateName + '">' + escapeHtml(label) + '</span>';
+  }
+
+  function outcomeText(outcome) {
+    if (!outcome || outcome.success == null) {
+      return 'Unmarked. Mark a successful run with tokenprof mark or tokenprof check before claiming a gain.';
+    }
+    var result = outcome.success ? 'Marked successful' : 'Marked failed';
+    if (outcome.task_id) result += ' · task ' + outcome.task_id;
+    return result;
   }
 
   function renderSessionList(sessions) {
@@ -951,6 +1052,7 @@
         '<div class="session-cost">' + escapeHtml(s.measured === false ? 'unmeasured' : (s.estimated_cost_fmt || formatCost(s.estimated_cost))) + '</div>' +
         '</div>' +
         '<div class="session-meta">' +
+        outcomePill(s.outcome) +
         '<span class="waste-pill' + (waste ? '' : ' none') + '">' + escapeHtml(waste ? wasteLabel : 'No waste') + '</span>' +
         '<span ' + (s.measured === false ? '' : tokenTip(s.input_tokens)) + '>' + escapeHtml(s.measured === false ? 'unmeasured' : formatCompactTokens(s.input_tokens) + ' in') + '</span>' +
         '<span>' + escapeHtml(String(s.total_tool_calls || 0)) + ' tools</span>' +
@@ -1092,6 +1194,7 @@
       '<div class="token-detail">' + formatTokenSummaryHtml(metrics) +
       (source ? ' · ' + escapeHtml(source) : '') +
       '</div>' +
+      '<div class="session-sub">' + escapeHtml(outcomeText(summary && summary.outcome)) + '</div>' +
       '<div class="session-actions">' +
       '<button type="button" id="sessionOptimizeBtn" data-session-id="' +
       escapeHtml(detail.session_id) +
@@ -1140,8 +1243,9 @@
 
   function fillCompareSelects(sessions) {
     var opts = sessions.map(function (s) {
+      var outcome = s.outcome && s.outcome.success === true ? 'pass' : s.outcome && s.outcome.success === false ? 'fail' : 'unmarked';
       return '<option value="' + escapeHtml(s.session_id) + '">' +
-        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost))) +
+        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + ' · ' + outcome) +
         '</option>';
     }).join('');
     var prevA = el.compareA.value;
@@ -1224,6 +1328,7 @@
     }
 
     el.compareGrid.innerHTML =
+      '<div id="compareVerdict" class="verdict-banner"><div class="verdict-title">Checking success-gated verdict…</div></div>' +
       '<p class="compare-summary">' + escapeHtml(compareVerdict(a, b)) + '</p>' +
       '<div class="panel"><div class="panel-body" style="overflow:auto">' +
       '<table class="data compare-table"><thead><tr>' +
@@ -1238,6 +1343,70 @@
       metric('Reads before first write', a.exploration && a.exploration.before_pct, b.exploration && b.exploration.before_pct, 'pct', false) +
       metric('Waste signals', (a.waste_signals || []).length, (b.waste_signals || []).length, 'num', false) +
       '</tbody></table></div></div>';
+    loadCompareVerdict(a.session_id, b.session_id);
+  }
+
+  function verdictApiUrl(before, after) {
+    var params = [
+      'before=' + encodeURIComponent(before),
+      'after=' + encodeURIComponent(after),
+    ];
+    if (wantRedact()) params.push('redact=1');
+    return '/api/verdict?' + params.join('&');
+  }
+
+  function driverLabel(name) {
+    if (name === 'largest_shell_output') return 'Largest shell output';
+    if (name === 'hottest_reads') return 'Hottest re-reads';
+    if (name === 'exploration_before_pct') return 'Exploration before first write';
+    return name;
+  }
+
+  function renderVerdictBanner(verdict) {
+    var box = document.getElementById('compareVerdict');
+    if (!box || !verdict) return;
+    var status = verdict.status || 'invalid';
+    var title = status === 'gain' ? 'GAIN' : status === 'no_gain' ? 'NO GAIN' : 'INVALID';
+    var detail = status === 'gain'
+      ? 'Top waste driver or cost dropped, and both tasks succeeded.'
+      : status === 'no_gain'
+        ? 'Both tasks succeeded, but the top waste driver and cost did not drop.'
+        : 'A cheaper failed or unmarked run is not a win.';
+    var drivers = (verdict.drivers || []).map(function (driver) {
+      return driverLabel(driver.name) + ': ' + driver.before + ' → ' + driver.after + (driver.dropped ? ' (down)' : '');
+    }).join(' · ');
+    var reasons = (verdict.reasons || []).map(function (reason) {
+      return '<li>' + escapeHtml(reason) + '</li>';
+    }).join('');
+    box.className = 'verdict-banner ' + status;
+    box.innerHTML =
+      '<div class="verdict-title">' + escapeHtml(title) + '</div>' +
+      '<div class="verdict-detail">' + escapeHtml(detail) + '</div>' +
+      (drivers ? '<div class="verdict-detail">' + escapeHtml(drivers) + '</div>' : '') +
+      (reasons ? '<ul class="verdict-reasons">' + reasons + '</ul>' : '');
+  }
+
+  function loadCompareVerdict(before, after) {
+    var seq = ++state.verdictSeq;
+    fetch(verdictApiUrl(before, after), { cache: 'no-store' })
+      .then(function (res) {
+        return res.json().then(function (body) {
+          if (!res.ok) throw new Error(body && body.error ? body.error : 'HTTP ' + res.status);
+          return body;
+        });
+      })
+      .then(function (verdict) {
+        if (seq !== state.verdictSeq) return;
+        renderVerdictBanner(verdict);
+      })
+      .catch(function (err) {
+        if (seq !== state.verdictSeq) return;
+        var box = document.getElementById('compareVerdict');
+        if (!box) return;
+        box.className = 'verdict-banner invalid';
+        box.innerHTML = '<div class="verdict-title">Verdict unavailable</div>' +
+          '<div class="verdict-detail">' + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
+      });
   }
 
   function compareVerdict(a, b) {
@@ -1327,6 +1496,115 @@
     }).join('') || '<div class="status-line">No bottlenecks detected</div>';
   }
 
+  function conventionLines(conventions) {
+    var lines = [];
+    if (!conventions) return '<div class="status-line">No project conventions loaded.</div>';
+    if (conventions.package_manager) {
+      lines.push('Package manager: <span class="mono">' + escapeHtml(conventions.package_manager) + '</span>');
+    }
+    (conventions.commands || []).forEach(function (cmd) {
+      lines.push(escapeHtml(cmd.kind || 'command') + ': <span class="mono">' + escapeHtml(cmd.invoke || '') + '</span>');
+    });
+    (conventions.observed_commands || []).slice(0, 4).forEach(function (item) {
+      lines.push('Observed ' + escapeHtml(item.kind || 'command') + ': <span class="mono">' + escapeHtml(item.command || '') + '</span>');
+    });
+    if (conventions.bench_tasks && conventions.bench_tasks.length) {
+      lines.push('Bench tasks: <span class="mono">' + escapeHtml(conventions.bench_tasks.join(', ')) + '</span>');
+    }
+    (conventions.existing_agent_files || []).forEach(function (file) {
+      var filePath = typeof file === 'string' ? file : file.path;
+      lines.push('Agent file: <span class="mono">' + escapeHtml(filePath || '') + '</span>');
+    });
+    if (!lines.length) return '<div class="status-line">No local commands discovered yet.</div>';
+    return '<ul class="loop-list">' + lines.map(function (line) { return '<li>' + line + '</li>'; }).join('') + '</ul>';
+  }
+
+  function renderRuleChecks(checks) {
+    if (!checks || !checks.length) {
+      return '<div class="status-line">No Cursor rule file yet. After generating one, run tokenprof optimize --check-rule &lt;path&gt;.</div>';
+    }
+    return checks.map(function (check) {
+      var issues = (check.issues || []).map(function (issue) {
+        return '<li>' + escapeHtml(issue) + '</li>';
+      }).join('');
+      return '<div class="rule-check ' + (check.ok ? 'pass' : 'fail') + '">' +
+        '<div><strong>' + escapeHtml(check.ok ? 'PASS' : 'FAIL') + '</strong> · <span class="mono">' +
+        escapeHtml(check.path || '') + '</span> · ' + escapeHtml(String(check.chars || 0)) + ' chars</div>' +
+        (issues ? '<ul class="verdict-reasons">' + issues + '</ul>' : '<div class="verdict-detail">Matches the optimize quality bar.</div>') +
+        '</div>';
+    }).join('');
+  }
+
+  function renderBench(bench) {
+    var tasks = (bench && bench.tasks) || [];
+    if (!tasks.length) {
+      return '<div class="status-line">No bench runs yet. tokenprof bench init, then tokenprof bench record.</div>';
+    }
+    var rows = tasks.map(function (task) {
+      var delta = task.comparable && task.cost_delta_pct != null
+        ? ((task.cost_delta_pct > 0 ? '+' : '') + task.cost_delta_pct + '%')
+        : '—';
+      return '<tr>' +
+        '<td class="mono">' + escapeHtml(task.task_id || '') + '</td>' +
+        '<td class="num">' + escapeHtml(String(task.passing || 0) + '/' + String(task.runs || 0)) + '</td>' +
+        '<td class="num mono">' + escapeHtml(task.baseline_cost == null ? '—' : formatCost(task.baseline_cost)) + '</td>' +
+        '<td class="num mono">' + escapeHtml(task.latest_cost == null ? '—' : formatCost(task.latest_cost)) + '</td>' +
+        '<td class="num">' + escapeHtml(delta) + '</td>' +
+        '</tr>';
+    }).join('');
+    return '<div style="overflow:auto"><table class="data"><thead><tr>' +
+      '<th>Task</th><th class="num">Passed</th><th class="num">Baseline</th><th class="num">Latest</th><th class="num">Cost</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function renderOptimize() {
+    var data = state.data;
+    if (!el.optimizeGrid) return;
+    var loop = (data && data.loop) || {};
+    el.optimizeGrid.innerHTML =
+      '<div class="panel"><div class="panel-header">Project conventions</div><div class="panel-body">' +
+      conventionLines(loop.conventions) + '</div></div>' +
+      '<div class="panel"><div class="panel-header">Rule check</div><div class="panel-body">' +
+      renderRuleChecks(loop.rule_checks) + '</div></div>' +
+      '<div class="panel"><div class="panel-header">Bench</div><div class="panel-body">' +
+      renderBench(loop.bench) + '</div></div>' +
+      '<div class="panel"><div class="panel-header">Optimization prompt</div><div class="panel-body">' +
+      '<div class="session-actions" style="margin-top:0;margin-bottom:10px">' +
+      '<button type="button" id="optimizeTabCopyBtn">Copy optimization prompt</button></div>' +
+      '<pre class="prompt-preview" id="optimizePromptPreview">Open this tab to load the prompt.</pre>' +
+      '</div></div>';
+    if (state.optimizePrompt) {
+      var preview = document.getElementById('optimizePromptPreview');
+      if (preview) preview.textContent = state.optimizePrompt;
+    }
+  }
+
+  function loadOptimizePreview() {
+    var key = wantRedact() ? 'redact' : 'plain';
+    if (state.optimizePrompt && state.optimizePromptKey === key) {
+      var cached = document.getElementById('optimizePromptPreview');
+      if (cached) cached.textContent = state.optimizePrompt;
+      return;
+    }
+    fetch(optimizeApiUrl(null), { cache: 'no-store' })
+      .then(function (res) {
+        return res.json().then(function (body) {
+          if (!res.ok) throw new Error(body && body.error ? body.error : 'HTTP ' + res.status);
+          return body;
+        });
+      })
+      .then(function (body) {
+        state.optimizePrompt = body.prompt || '';
+        state.optimizePromptKey = key;
+        var preview = document.getElementById('optimizePromptPreview');
+        if (preview) preview.textContent = state.optimizePrompt || 'No prompt available.';
+      })
+      .catch(function (err) {
+        var preview = document.getElementById('optimizePromptPreview');
+        if (preview) preview.textContent = 'Could not load the prompt: ' + (err && err.message ? err.message : String(err));
+      });
+  }
+
   function render() {
     var data = state.data;
     if (!data) return;
@@ -1352,6 +1630,7 @@
     renderSessionDetail(detail, summary);
     renderCompare();
     renderAdvise();
+    renderOptimize();
     setTab(state.tab);
   }
 
@@ -1369,6 +1648,8 @@
       return;
     }
     state.redactPreference = el.redactToggle.checked;
+    state.optimizePrompt = '';
+    state.optimizePromptKey = '';
     fetchData();
   });
   document.querySelectorAll('.tabs button').forEach(function (btn) {
@@ -1392,6 +1673,11 @@
   el.adviseSession.addEventListener('change', function () {
     state.adviseSessionId = el.adviseSession.value || '';
     renderAdvise();
+  });
+  el.optimizeGrid.addEventListener('click', function (ev) {
+    var btn = ev.target.closest('#optimizeTabCopyBtn');
+    if (!btn) return;
+    copyOptimizePrompt(btn, null);
   });
   el.adviseList.addEventListener('click', function (ev) {
     var btn = ev.target.closest('[data-advise-session]');
