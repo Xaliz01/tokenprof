@@ -162,24 +162,104 @@ function collectOtherCommands(root) {
   return commands;
 }
 
+function excerptAgentFile(text) {
+  const body = String(text || '')
+    .replace(/^---[\s\S]*?---\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!body) return '';
+  return body.length <= 280 ? body : `${body.slice(0, 279)}…`;
+}
+
 function listExistingAgentFiles(root) {
   const found = [];
   for (const name of ['AGENTS.md', 'CLAUDE.md', '.cursorrules']) {
-    if (exists(root, name)) found.push(name);
+    if (!exists(root, name)) continue;
+    found.push({
+      path: name,
+      excerpt: excerptAgentFile(readText(root, name)),
+    });
   }
   const rulesDir = path.join(root, '.cursor', 'rules');
   try {
     if (fs.existsSync(rulesDir) && fs.statSync(rulesDir).isDirectory()) {
       for (const name of fs.readdirSync(rulesDir).sort()) {
         if (name.endsWith('.mdc') || name.endsWith('.md')) {
-          found.push(`.cursor/rules/${name}`);
+          const rel = `.cursor/rules/${name}`;
+          found.push({
+            path: rel,
+            excerpt: excerptAgentFile(readText(root, rel)),
+          });
         }
       }
     }
   } catch {
     // Ignore unreadable rule directories.
   }
-  return found.slice(0, 8);
+  return found.slice(0, 6);
+}
+
+function classifyObservedCommand(command) {
+  const cmd = String(command || '').trim();
+  const lower = cmd.toLowerCase();
+  if (/^git\b/.test(lower)) return 'git';
+  if (/^gh\b/.test(lower)) return 'github';
+  if (
+    /\b((npm|pnpm|yarn|bun)\s+(test|run\s+test)|jest|vitest|pytest|go test|cargo test|node --test|make test)\b/.test(
+      lower
+    )
+  ) {
+    return 'test';
+  }
+  if (/\b(eslint|lint|ruff|prettier|biome)\b/.test(lower)) return 'lint';
+  if (/\b(tsc|typecheck|type-check|pyright|mypy)\b/.test(lower)) return 'typecheck';
+  return 'other';
+}
+
+function shellOutputChars(event) {
+  const stdout = Number(event.stdout_chars ?? event.output_chars ?? 0) || 0;
+  const stderr = Number(event.stderr_chars ?? 0) || 0;
+  if (stdout || stderr) return stdout + stderr;
+  if (typeof event.stdout === 'string' || typeof event.stderr === 'string') {
+    return String(event.stdout || '').length + String(event.stderr || '').length;
+  }
+  return 0;
+}
+
+/**
+ * Collect durable commands actually run in the analyzed sessions.
+ * Git / GitHub CLI / test / lint commands are kept even when their output is small.
+ */
+function collectObservedCommands(sessions) {
+  const byCommand = new Map();
+  for (const session of sessions || []) {
+    for (const event of session.events || []) {
+      const command = event.command || event.cmd || null;
+      if (!command) continue;
+      const key = String(command).trim();
+      if (!key) continue;
+      const cur = byCommand.get(key) || {
+        command: key,
+        kind: classifyObservedCommand(key),
+        runs: 0,
+        max_output_chars: 0,
+      };
+      cur.runs += 1;
+      cur.max_output_chars = Math.max(cur.max_output_chars, shellOutputChars(event));
+      byCommand.set(key, cur);
+    }
+  }
+
+  const rank = { test: 0, lint: 1, typecheck: 2, git: 3, github: 4, other: 5 };
+  return [...byCommand.values()]
+    .filter((item) => item.kind !== 'other' || item.runs >= 2 || item.max_output_chars >= 5000)
+    .sort((a, b) => {
+      const kindDelta = (rank[a.kind] ?? 9) - (rank[b.kind] ?? 9);
+      if (kindDelta !== 0) return kindDelta;
+      if (b.max_output_chars !== a.max_output_chars) return b.max_output_chars - a.max_output_chars;
+      return b.runs - a.runs;
+    })
+    .slice(0, 8);
 }
 
 function quietHints(commands) {
@@ -209,11 +289,24 @@ function quietHints(commands) {
   return hints;
 }
 
+function observedHints(observed) {
+  const kinds = new Set((observed || []).map((item) => item.kind));
+  const hints = [];
+  if (kinds.has('git')) {
+    hints.push('Git: start with `git status --porcelain` and `git diff --stat`, then scope with `git diff -- <paths>`.');
+  }
+  if (kinds.has('github')) {
+    hints.push('GitHub: use `gh pr view --json <fields>` and filter review comments with `--jq` plus `head`.');
+  }
+  return hints;
+}
+
 /**
  * Discover durable, local project conventions for an optimize brief.
- * Reads only well-known manifest files; never walks the source tree.
+ * Reads well-known manifests and existing agent files; never walks the source tree.
+ * Session events contribute observed commands (test, lint, git, GitHub CLI).
  */
-function discoverProjectConventions(workspaceRoot) {
+function discoverProjectConventions(workspaceRoot, options = {}) {
   const root = workspaceRoot ? path.resolve(workspaceRoot) : process.cwd();
   const pkg = readPackageJson(root);
   const packageManager = detectPackageManager(root, pkg);
@@ -227,11 +320,16 @@ function discoverProjectConventions(workspaceRoot) {
   const rank = { test: 0, lint: 1, typecheck: 2, build: 3 };
   commands.sort((a, b) => (rank[a.kind] ?? 9) - (rank[b.kind] ?? 9) || a.name.localeCompare(b.name));
 
+  const observed = collectObservedCommands(options.sessions || []);
+  const benchTasks = Array.isArray(options.benchTasks) ? options.benchTasks : [];
+
   return {
     package_manager: packageManager,
     commands: commands.slice(0, 8),
-    quiet_hints: quietHints(commands),
+    observed_commands: observed,
+    quiet_hints: [...quietHints(commands), ...observedHints(observed)],
     existing_agent_files: listExistingAgentFiles(root),
+    bench_tasks: benchTasks,
   };
 }
 
@@ -264,12 +362,30 @@ function formatProjectConventions(conventions) {
     lines.push(`- Quiet/scoped hint: ${hint}`);
   }
 
+  if (conventions.observed_commands && conventions.observed_commands.length) {
+    lines.push('- Observed session commands:');
+    for (const item of conventions.observed_commands) {
+      lines.push(
+        `  - ${item.kind}: \`${item.command}\` — ${item.runs} run(s), max output ${item.max_output_chars} chars`
+      );
+    }
+  }
+
   if (conventions.existing_agent_files && conventions.existing_agent_files.length) {
-    lines.push(
-      `- Existing agent files: ${conventions.existing_agent_files.map((f) => `\`${f}\``).join(', ')}. Do not duplicate guidance already covered there.`
-    );
+    lines.push('- Existing agent files. Do not duplicate guidance already covered there:');
+    for (const file of conventions.existing_agent_files) {
+      const filePath = typeof file === 'string' ? file : file.path;
+      const excerpt = typeof file === 'string' ? '' : file.excerpt;
+      lines.push(`  - \`${filePath}\`${excerpt ? `: ${excerpt}` : ''}`);
+    }
   } else {
     lines.push('- Existing agent files: none discovered.');
+  }
+
+  if (conventions.bench_tasks && conventions.bench_tasks.length) {
+    lines.push(
+      `- Bench tasks: ${conventions.bench_tasks.map((id) => `\`${id}\``).join(', ')}. Record before/after with \`tokenprof bench record <session> --task <id>\`.`
+    );
   }
 
   return lines;
@@ -287,11 +403,20 @@ function redactProjectConventions(conventions, redactor) {
       name: cmd.kind || 'command',
     };
   });
+  const observed = (conventions.observed_commands || []).map((item) => ({
+    ...item,
+    command: item.command ? redactor.redactShell(item.command) : item.command,
+  }));
   return {
     package_manager: conventions.package_manager || null,
     commands,
+    observed_commands: observed,
     quiet_hints: conventions.quiet_hints || [],
-    existing_agent_files: (conventions.existing_agent_files || []).map((_, i) => `agent-file-${i + 1}`),
+    existing_agent_files: (conventions.existing_agent_files || []).map((_, i) => ({
+      path: `agent-file-${i + 1}`,
+      excerpt: '[redacted]',
+    })),
+    bench_tasks: (conventions.bench_tasks || []).map((_, i) => `task-${i + 1}`),
   };
 }
 
@@ -299,4 +424,6 @@ module.exports = {
   discoverProjectConventions,
   formatProjectConventions,
   redactProjectConventions,
+  collectObservedCommands,
+  excerptAgentFile,
 };

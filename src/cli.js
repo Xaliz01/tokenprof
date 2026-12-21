@@ -27,6 +27,8 @@ Usage:
   tokenprof bench <init|record|report> [session-id] [--task <id>] [--json]
   tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]
+  tokenprof optimize --check-rule <path>
+  tokenprof optimize --verdict <before> <after> [--task <id>] [--json]
   tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
   tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
 
@@ -35,7 +37,7 @@ Options:
   --command <cmd>  Custom hook invocation command (overrides --local)
   --adapter <id>   cursor (default), claude-code, or codex
   --root <dir>     Explicit workspace root for hook ingestion (embedded by init)
-  --task <id>      Task id for mark, check, compare, and bench record
+  --task <id>      Task id for mark, check, compare, bench record, and optimize --verdict
   --pass           mark: task succeeded
   --fail           mark: task failed
   --check <cmd>    check: command that exits 0 only when the task succeeded
@@ -43,6 +45,8 @@ Options:
   --last N         Number of recent sessions (default: 10)
   --session <id>   optimize: target one session (id or prefix); else uses --last
   --copy           optimize: copy the prompt to the system clipboard
+  --check-rule <path>  optimize: reject a generated rule that fails the quality bar
+  --verdict        optimize: success-gated GAIN / NO GAIN / INVALID for two sessions
   --redact         Anonymize paths, greps, and shell commands for safe sharing
   --md             Markdown output
   --json           JSON output
@@ -134,6 +138,8 @@ function parseArgs(argv, options = {}) {
     check: null,
     requireSuccess: false,
     adapter: null,
+    checkRule: null,
+    verdict: false,
   };
 
   let i = 0;
@@ -203,7 +209,8 @@ function needsValue(key) {
     key === 'file' ||
     key === 'session' ||
     key === 'task' ||
-    key === 'check'
+    key === 'check' ||
+    key === 'check-rule'
   );
 }
 
@@ -232,6 +239,12 @@ function assignFlag(result, key, value) {
       break;
     case 'require-success':
       result.requireSuccess = Boolean(value);
+      break;
+    case 'verdict':
+      result.verdict = Boolean(value);
+      break;
+    case 'check-rule':
+      result.checkRule = value === true ? true : String(value);
       break;
     case 'task':
       result.task = String(value);

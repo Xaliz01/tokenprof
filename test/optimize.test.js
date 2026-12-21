@@ -254,6 +254,8 @@ describe('tokenprof optimize CLI', () => {
     assert.match(result.stdout, /tokenprof optimize/);
     assert.match(result.stdout, /--copy/);
     assert.match(result.stdout, /--session/);
+    assert.match(result.stdout, /--check-rule/);
+    assert.match(result.stdout, /--verdict/);
   });
 });
 
