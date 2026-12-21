@@ -14,6 +14,11 @@ const {
 } = require('./format');
 const { formatImpactSuffix, impactSortKey } = require('./waste-impact');
 const { readEventsFromFile, resolveSessionsFile } = require('./ui-data');
+const {
+  discoverProjectConventions,
+  formatProjectConventions,
+  redactProjectConventions,
+} = require('./project-conventions');
 
 const AGENT_INSTRUCTIONS = [
   'Analyze the real tokenprof session metrics below from this repository.',
@@ -26,13 +31,13 @@ const AGENT_INSTRUCTIONS = [
   '3. Write every proposed rule, filename, heading, and instruction in **English only**, even if this brief or the surrounding conversation is in another language.',
   '4. Make the rule **reusable** across future sessions of this project. Treat the sessions below as evidence of recurring waste patterns, not as a script for those specific tasks.',
   '5. Do not encode one-off task details (a single feature, ticket, file, or command) unless they represent a durable project convention that will apply to later work.',
-  '6. Prefer **project-specific conventions** over generic agent advice: this repo\'s test, lint, git, and GitHub CLI commands, plus architecture entry points such as the spec, port, or direct caller. Durable command patterns save more tokens than restating how to explore a codebase.',
+  '6. Prefer **project-specific conventions** over generic agent advice. Use the Project conventions section: write the test, lint, and typecheck commands this repository actually defines, plus architecture entry points such as the spec, port, or direct caller. Do not invent commands from another stack.',
   '7. Do **not** restate defaults that modern coding agents already follow, such as using Read instead of `cat`, grepping before opening a huge file, or avoiding an unfiltered dump of a source file.',
   '8. Scope a Cursor `.mdc` rule correctly. In a single-repository workspace, `alwaysApply: true` is fine for a repo-wide rule. In a multi-root workspace, or when the rule only covers a subtree, set `globs` (for example `<repo>/**`) and `alwaysApply: false`. Do not combine `alwaysApply: true` with a "this repo only" disclaimer.',
   '9. Constrain the **command that runs**. Shell output enters context automatically, so a rule that only says "do not paste the full log" is too late. Prefer native quiet flags and short pipes (`--silent`, `--onlyFailures`, `| tail -n 60`) over redirecting a command to a temp file and reading it back.',
   '10. Keep exploration guidance safe: start from the files named by the task, their spec, and direct callers, then expand when types, contracts, or coupled code require it. Do not tell the agent to stop as soon as one edit location is named.',
   '11. Do not micro-manage reads with mandatory `offset`/`limit` slices around every symbol. Slice only when a file is large enough that a full Read would waste context, and re-read only after the file changed or a different region is needed.',
-  '12. Explain how to verify the gain: re-run a comparable task, then `tokenprof compare <before-session> <after-session>`.',
+  '12. Explain how to verify the gain: re-run a comparable task, then compare against the baseline session ids in this brief with `tokenprof compare`. A real gain is a drop in the top waste driver (largest shell output, re-reads, or exploration %) while the task still succeeds.',
 ].join('\n');
 
 /**
@@ -140,6 +145,36 @@ function truncate(s, n) {
   return `${str.slice(0, n - 1)}…`;
 }
 
+function baselineProgress(analyses) {
+  const list = Array.isArray(analyses) ? analyses : [];
+  let largestShell = 0;
+  let hottestReads = 0;
+  let hottestPath = null;
+  let explorationSum = 0;
+
+  for (const a of list) {
+    largestShell = Math.max(largestShell, Number(a.largest_shell_output) || 0);
+    explorationSum += Number(a.exploration?.before_pct) || 0;
+    for (const f of a.hottest_files || []) {
+      const reads = Number(f.read_count) || 0;
+      if (reads > hottestReads) {
+        hottestReads = reads;
+        hottestPath = f.path || null;
+      }
+    }
+  }
+
+  return {
+    session_ids: list.map((a) => a.session_id).filter(Boolean),
+    largest_shell_output: largestShell,
+    hottest_reads: hottestReads,
+    hottest_path: hottestPath,
+    avg_exploration_before_pct: list.length
+      ? Math.round((explorationSum / list.length) * 10) / 10
+      : 0,
+  };
+}
+
 function summarizeMetrics(analyses) {
   let totalCost = 0;
   let totalTools = 0;
@@ -186,6 +221,7 @@ function summarizeMetrics(analyses) {
  * @param {object} [options.advice] Precomputed adviseFromSessions result
  * @param {string|null} [options.sessionId] When scoped to one session
  * @param {string|null} [options.repo] Repository name shown in the brief
+ * @param {object|null} [options.conventions] Discovered project conventions
  */
 function buildOptimizePrompt(analyses, options = {}) {
   const list = Array.isArray(analyses) ? analyses : [];
@@ -194,6 +230,8 @@ function buildOptimizePrompt(analyses, options = {}) {
   const offenders = collectOffenders(list);
   const sessionId = options.sessionId || null;
   const repo = options.repo ? String(options.repo) : null;
+  const conventions = options.conventions || null;
+  const baseline = baselineProgress(list);
 
   const lines = [];
   lines.push('# tokenprof optimization brief');
@@ -234,6 +272,11 @@ function buildOptimizePrompt(analyses, options = {}) {
   );
   lines.push(`- Tool calls: **${metrics.total_tool_calls}**`);
   lines.push(`- Waste signals: **${metrics.waste_signal_count}**`);
+  lines.push('');
+
+  for (const line of formatProjectConventions(conventions)) {
+    lines.push(line);
+  }
   lines.push('');
 
   lines.push('## Session snapshot');
@@ -294,8 +337,27 @@ function buildOptimizePrompt(analyses, options = {}) {
   lines.push('## How to close the loop');
   lines.push('1. Apply the proposed rule / workflow change.');
   lines.push('2. Run a comparable agent task with tokenprof hooks still installed.');
-  lines.push('3. Verify with `tokenprof compare <before-session> <after-session>` (cost, tokens, tool calls, exploration %).');
-  lines.push('4. Keep iterating on the top remaining waste driver only.');
+  if (baseline.session_ids.length) {
+    lines.push(
+      `3. Compare against a baseline session from this brief: ${baseline.session_ids
+        .map((id) => `\`${id}\``)
+        .join(', ')}. Use \`tokenprof compare <baseline-session> <after-session>\`.`
+    );
+  } else {
+    lines.push(
+      '3. Verify with `tokenprof compare <before-session> <after-session>` (cost, tokens, tool calls, exploration %).'
+    );
+  }
+  lines.push('4. A real gain is a drop in the top waste driver while the task still succeeds. Watch:');
+  lines.push(`   - Largest shell output: **${baseline.largest_shell_output}** chars`);
+  if (baseline.hottest_path) {
+    lines.push(
+      `   - Hottest re-read: \`${baseline.hottest_path}\` × **${baseline.hottest_reads}**`
+    );
+  }
+  lines.push(`   - Exploration before first Write: **${baseline.avg_exploration_before_pct}%**`);
+  lines.push('   - Estimated cost, input tokens, and tool calls');
+  lines.push('5. Keep iterating on the top remaining waste driver only.');
 
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
@@ -309,12 +371,15 @@ function buildOptimizeResult(analyses, options = {}) {
   const metrics = summarizeMetrics(list);
   const offenders = collectOffenders(list);
   const sessionId = options.sessionId || null;
-  const prompt = buildOptimizePrompt(list, { ...options, advice, sessionId });
+  const conventions = options.conventions || null;
+  const prompt = buildOptimizePrompt(list, { ...options, advice, sessionId, conventions });
 
   return {
     session_id: sessionId,
     sessions_analyzed: metrics.sessions,
     metrics,
+    project_conventions: conventions,
+    baseline: baselineProgress(list),
     advice: {
       sessions_analyzed: advice.sessions_analyzed ?? metrics.sessions,
       total_estimated_cost: advice.total_estimated_cost,
@@ -385,9 +450,20 @@ function buildOptimizeData(options = {}) {
     const repoName = path.basename(workspaceRoot);
     const redactor = createRedactor({ repoName });
     seedOptimizeRedactor(redactor, sessions, analyses, workspaceRoot);
+    const discovered = discoverProjectConventions(workspaceRoot);
+    for (const cmd of discovered.commands || []) {
+      if (cmd.invoke) redactor.redactShell(cmd.invoke);
+      if (cmd.runs) redactor.redactShell(cmd.runs);
+    }
     analyses = analyses.map((a) => redactor.redactObject(a));
     const advice = redactor.redactObject(adviseFromSessions(analyses));
-    const result = buildOptimizeResult(analyses, { advice, sessionId, repo: 'repo' });
+    const conventions = redactProjectConventions(discovered, redactor);
+    const result = buildOptimizeResult(analyses, {
+      advice,
+      sessionId,
+      repo: 'repo',
+      conventions,
+    });
     return {
       ...result,
       redact: true,
@@ -398,7 +474,8 @@ function buildOptimizeData(options = {}) {
   }
 
   const repo = path.basename(workspaceRoot);
-  const result = buildOptimizeResult(analyses, { sessionId, repo });
+  const conventions = discoverProjectConventions(workspaceRoot);
+  const result = buildOptimizeResult(analyses, { sessionId, repo, conventions });
   return {
     ...result,
     redact: false,
@@ -422,6 +499,7 @@ module.exports = {
   AGENT_INSTRUCTIONS,
   collectOffenders,
   summarizeMetrics,
+  baselineProgress,
   buildOptimizePrompt,
   buildOptimizeResult,
   buildOptimizeData,

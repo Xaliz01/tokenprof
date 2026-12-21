@@ -120,7 +120,7 @@ Aggregates recent sessions into the top 2–4 quantified bottlenecks with a conc
 
 ### `tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]`
 
-Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), and concrete offenders (`inspect`) sorted by estimated impact. The prompt asks the model to write any proposed rule in **English only**, keep it reusable on later sessions of the project, prefer this repo's command conventions over generic agent advice, scope Cursor rules with `globs` when they should not apply to every conversation, and filter noisy commands at the source.
+Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), concrete offenders (`inspect`) sorted by estimated impact, and **this repository's own conventions** (package manager, test/lint/typecheck commands, existing agent files). The prompt asks the model to write any proposed rule in **English only**, keep it reusable on later sessions of the project, use the commands this repo actually defines, scope Cursor rules with `globs` when they should not apply to every conversation, and filter noisy commands at the source. The brief also lists baseline session ids and the metrics that must drop (`largest shell output`, re-reads, exploration %) so you can confirm a real gain with `tokenprof compare`.
 
 ```bash
 tokenprof optimize                  # last 10 sessions → Markdown prompt on stdout
@@ -239,7 +239,7 @@ src/
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
   commands/      # init, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, optimize, ui
-  lib/           # storage, pricing, redact, analyze, format, optimize, clipboard, hooks, ui-data
+  lib/           # storage, pricing, redact, analyze, format, optimize, project-conventions, clipboard, hooks, ui-data
   ui/            # self-contained local dashboard HTML (no external assets)
 ```
 
