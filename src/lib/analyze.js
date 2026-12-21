@@ -118,6 +118,16 @@ function preferMetricEvent(current, next) {
   return next;
 }
 
+function sameTokenMetrics(a, b) {
+  if (!a || !b) return false;
+  return ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+    .every((key) => Number(a[key] || 0) === Number(b[key] || 0));
+}
+
+function isParentAfterAgentResponse(event) {
+  return event.event === 'afterAgentResponse' && !isLinkedSubagentEvent(event);
+}
+
 /**
  * Aggregate token metrics from stop / afterAgentResponse events.
  * Subagent token payloads, when Cursor eventually sends them, are added
@@ -130,18 +140,33 @@ function metricSourceEvents(session) {
   const pool = parentStops.length ? [...parentStops, ...subagentStops] : events;
   const byGeneration = new Map();
   const anonymous = [];
+  const anonymousResponses = [];
 
   for (const event of pool) {
     const metrics = eventMetrics(event);
     if (!metrics) continue;
     const key = metricDedupeKey(event);
     if (!key) {
-      anonymous.push(event);
+      // stop and afterAgentResponse can both arrive without generation_id.
+      // Hold the response aside so an identical stop is not counted twice.
+      if (isParentAfterAgentResponse(event)) anonymousResponses.push(event);
+      else anonymous.push(event);
       continue;
     }
     // stop and afterAgentResponse report the same parent-turn totals. Keep one,
     // preferring the payload that actually includes usage.
     byGeneration.set(key, preferMetricEvent(byGeneration.get(key), event));
+  }
+
+  const unmatchedStops = anonymous.filter((event) => event.event !== 'afterAgentResponse');
+  for (const response of anonymousResponses) {
+    const metrics = eventMetrics(response);
+    const matchIndex = unmatchedStops.findIndex((event) => sameTokenMetrics(eventMetrics(event), metrics));
+    if (matchIndex >= 0) {
+      unmatchedStops.splice(matchIndex, 1);
+      continue;
+    }
+    anonymous.push(response);
   }
 
   return [...byGeneration.values(), ...anonymous];

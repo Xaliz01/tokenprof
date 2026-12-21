@@ -100,6 +100,24 @@ describe('missing stop and subagent metrics', () => {
     assert.equal(metrics.measured, true);
   });
 
+  it('does not double-count stop and afterAgentResponse when generation_id is missing', () => {
+    const usage = {
+      input_tokens: 100,
+      output_tokens: 10,
+      cache_read_input_tokens: 40,
+      cache_creation_input_tokens: 0,
+    };
+    const metrics = collectTokenMetrics({
+      models: ['claude-sonnet-4'],
+      events: [
+        { type: 'stop', event: 'afterAgentResponse', metrics: usage },
+        { type: 'stop', event: 'stop', metrics: usage },
+      ],
+    });
+    assert.equal(metrics.input_tokens, 100);
+    assert.equal(metrics.output_tokens, 10);
+  });
+
   it('prefers afterAgentResponse usage when stop omits token fields', () => {
     const stop = hook(dir, 'stop', {
       conversation_id: 'parent-2',
