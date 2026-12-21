@@ -28,7 +28,7 @@ npx tokenprof init --local
 npx tokenprof init --command '/usr/bin/node /path/to/tokenprof/bin/tokenprof.js hook'
 ```
 
-This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `stop`, `preCompact`) and adds `.tokenprof/` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`). `--local` pins `process.execPath` so Cursor’s non-interactive shell doesn’t pick an older Node on `PATH`.
+This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `afterAgentResponse`, `stop`, `preCompact`, `subagentStart`, `subagentStop`) and adds `.tokenprof/` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`). `--local` pins `process.execPath` so Cursor’s non-interactive shell doesn’t pick an older Node on `PATH`.
 
 Hooks never block the agent and never inject warnings into the conversation.
 
@@ -164,7 +164,7 @@ tokenprof advise — 2 session(s)
 
 ### Turns, cache, and compaction
 
-When Cursor hooks include `generation_id`, `inspect` and the local dashboard group tool calls into real turns and show the `stop` metrics for each turn. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Live Claude `Stop` hooks do not carry token counts, so tokenprof reads `transcript_path` and sums usage by `prompt_id`. Codex rollouts attach the last cumulative token snapshot to the final tool turn. Codex ingest keeps only rollouts whose `cwd` matches the workspace.
+When Cursor hooks include `generation_id`, `inspect` and the local dashboard group tool calls into real turns and show the `stop` metrics for each turn. `afterAgentResponse` carries the same parent-turn token fields as `stop`, so tokenprof uses it when `stop` is missing and counts the pair once per `generation_id`. Token fields are optional: a payload without usage stays unmeasured instead of being recorded as zero. Subagent tool calls are attached to the parent conversation when Cursor provides `parent_conversation_id` or a prior `subagentStart` mapping. Cursor does not currently put token counts on `subagentStop`, and parent `stop` / `afterAgentResponse` totals exclude subagent usage, so those child turns stay unmeasured rather than estimated from transcripts. Re-run `tokenprof init` after upgrading so the new hooks are installed. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Live Claude `Stop` hooks do not carry token counts, so tokenprof reads `transcript_path` and sums usage by `prompt_id`. Codex rollouts attach the last cumulative token snapshot to the final tool turn. Codex ingest keeps only rollouts whose `cwd` matches the workspace.
 
 `postToolUse.tool_output` is measured when present. If that field is a JSON string, tokenprof measures the decoded `content` / `stdout` text.
 

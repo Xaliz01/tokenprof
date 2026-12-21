@@ -262,6 +262,8 @@ function sessionsFileContainsSession(root, sessionId) {
 function extractSessionIdFromPayload(payload) {
   if (!payload || typeof payload !== 'object') return null;
   const id =
+    payload.parent_conversation_id ||
+    payload.parentConversationId ||
     payload.conversation_id ||
     payload.conversationId ||
     payload.session_id ||

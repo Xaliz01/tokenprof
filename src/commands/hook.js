@@ -4,11 +4,13 @@ const { resolveAdapter } = require('../adapters');
 const { resolveWorkspaceRoot } = require('../lib/workspace');
 const { appendEvent, ensureTokenprofDir } = require('../lib/storage');
 const { estimateCost } = require('../lib/pricing');
+const { rememberSubagent, resolveLinkedSessionId } = require('../lib/subagents');
 
 /**
  * Hook entrypoint: `tokenprof hook <eventName> [--root <dir>] [--adapter <id>]`
  * Reads JSON payload from stdin, normalizes via adapter, appends to sessions.jsonl.
- * Always exits 0 without writing agent-facing blocking/warning payloads.
+ * Always exits 0. Observational hooks write nothing to stdout.
+ * subagentStart is a permission hook, so it answers {"permission":"allow"}.
  */
 async function hookCommand(argv) {
   const { eventName, root, adapter: adapterHintFlag, rest } = parseHookArgv(argv);
@@ -24,7 +26,7 @@ async function hookCommand(argv) {
       payload = JSON.parse(raw);
     }
   } catch {
-    return silentOk();
+    return silentOk(eventName);
   }
 
   try {
@@ -35,7 +37,7 @@ async function hookCommand(argv) {
       null;
 
     const adapter = resolveAdapter(eventName, adapterHint);
-    if (!adapter) return silentOk();
+    if (!adapter) return silentOk(eventName);
 
     const workspaceRoot = resolveWorkspaceRoot({
       payload,
@@ -43,14 +45,21 @@ async function hookCommand(argv) {
       root: root || undefined,
     });
     ensureTokenprofDir(workspaceRoot);
+    rememberSubagent(workspaceRoot, payload);
 
     const now = new Date().toISOString();
     const normalized = adapter.normalize(eventName, payload, { workspaceRoot, now });
-    if (!normalized) return silentOk();
+    if (!normalized) return silentOk(eventName);
 
     const events = Array.isArray(normalized) ? normalized : [normalized];
     for (const event of events) {
-      if (event.type === 'stop' && event.metrics) {
+      const originalSessionId = event.session_id;
+      const linked = resolveLinkedSessionId(workspaceRoot, payload, event.session_id);
+      if (linked) event.session_id = linked;
+      if (originalSessionId && linked && originalSessionId !== linked) {
+        event.source_conversation_id = originalSessionId;
+      }
+      if ((event.type === 'stop' || event.type === 'subagent_stop') && event.metrics) {
         event.estimated_cost = estimateCost(event.metrics, event.model);
       }
       appendEvent(workspaceRoot, event);
@@ -59,7 +68,7 @@ async function hookCommand(argv) {
     // Never disrupt the coding agent.
   }
 
-  return silentOk();
+  return silentOk(eventName);
 }
 
 /**
@@ -104,8 +113,12 @@ function parseHookArgv(argv) {
   return { eventName, root, adapter, rest };
 }
 
-function silentOk() {
-  // Cursor hooks may expect empty stdout for pass-through / no decision.
+function silentOk(eventName) {
+  // Observational hooks expect empty stdout. subagentStart is a permission
+  // hook: empty or invalid JSON on exit 0 blocks the subagent.
+  if (eventName === 'subagentStart') {
+    process.stdout.write('{"permission":"allow"}\n');
+  }
   return undefined;
 }
 

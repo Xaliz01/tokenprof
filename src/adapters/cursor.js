@@ -5,17 +5,29 @@ const { Adapter } = require('./base');
 /**
  * Cursor IDE hooks adapter (hooks.json version 1).
  *
- * Passive events used in V1:
+ * Passive events:
  * - postToolUse
  * - afterShellExecution
+ * - afterAgentResponse (same parent-turn tokens as stop)
  * - stop
+ * - preCompact
+ * - subagentStart / subagentStop
  *
  * Never returns a blocking decision — tokenprof only records telemetry.
+ * subagentStart is answered with permission allow by the hook command.
  */
 class CursorAdapter extends Adapter {
   constructor() {
     super('cursor');
-    this.supportedEvents = ['postToolUse', 'afterShellExecution', 'stop', 'preCompact'];
+    this.supportedEvents = [
+      'postToolUse',
+      'afterShellExecution',
+      'afterAgentResponse',
+      'stop',
+      'preCompact',
+      'subagentStart',
+      'subagentStop',
+    ];
   }
 
   normalize(eventName, payload, context) {
@@ -33,10 +45,16 @@ class CursorAdapter extends Adapter {
         return normalizeToolUse(payload, meta);
       case 'afterShellExecution':
         return normalizeShell(payload, meta);
+      case 'afterAgentResponse':
+        return normalizeStop(payload, meta, 'afterAgentResponse');
       case 'stop':
-        return normalizeStop(payload, meta);
+        return normalizeStop(payload, meta, 'stop');
       case 'preCompact':
         return normalizeCompact(payload, meta);
+      case 'subagentStart':
+        return normalizeSubagent(payload, meta, 'subagentStart');
+      case 'subagentStop':
+        return normalizeSubagent(payload, meta, 'subagentStop');
       default:
         return null;
     }
@@ -58,6 +76,8 @@ function withGeneration(event, meta) {
 
 function pickSessionId(payload) {
   return (
+    payload.parent_conversation_id ||
+    payload.parentConversationId ||
     payload.conversation_id ||
     payload.conversationId ||
     payload.session_id ||
@@ -68,6 +88,22 @@ function pickSessionId(payload) {
     payload.generationId ||
     'unknown'
   );
+}
+
+function pickSubagentId(payload) {
+  return payload.subagent_id || payload.subagentId || null;
+}
+
+function withSubagent(event, payload) {
+  const subagentId = pickSubagentId(payload);
+  if (subagentId) event.subagent_id = String(subagentId);
+  if (payload.subagent_type || payload.subagentType) {
+    event.subagent_type = String(payload.subagent_type || payload.subagentType);
+  }
+  const parent =
+    payload.parent_conversation_id || payload.parentConversationId || null;
+  if (parent) event.parent_conversation_id = String(parent);
+  return event;
 }
 
 function pickTimestamp(payload, fallback) {
@@ -176,7 +212,7 @@ function normalizeToolUse(payload, meta) {
   const resultChars = pickResultChars(payload);
   if (resultChars != null) event.content_chars = resultChars;
 
-  return withGeneration(event, meta);
+  return withSubagent(withGeneration(event, meta), payload);
 }
 
 function decodedOutputChars(value) {
@@ -276,21 +312,24 @@ function normalizeShell(payload, meta) {
     payload.result?.exitCode ??
     null;
 
-  return withGeneration(
-    {
-      adapter: meta.adapter,
-      event: 'afterShellExecution',
-      type: 'shell',
-      session_id: meta.sessionId,
-      ts: meta.ts,
-      model: meta.model,
-      tool: 'Shell',
-      command: String(command),
-      exit_code: exitCode == null ? null : Number(exitCode),
-      stdout_chars: Number(stdoutChars) || 0,
-      stderr_chars: Number(stderrChars) || 0,
-    },
-    meta
+  return withSubagent(
+    withGeneration(
+      {
+        adapter: meta.adapter,
+        event: 'afterShellExecution',
+        type: 'shell',
+        session_id: meta.sessionId,
+        ts: meta.ts,
+        model: meta.model,
+        tool: 'Shell',
+        command: String(command),
+        exit_code: exitCode == null ? null : Number(exitCode),
+        stdout_chars: Number(stdoutChars) || 0,
+        stderr_chars: Number(stderrChars) || 0,
+      },
+      meta
+    ),
+    payload
   );
 }
 
@@ -314,28 +353,69 @@ function normalizeCompact(payload, meta) {
   );
 }
 
-function normalizeStop(payload, meta) {
+function normalizeStop(payload, meta, eventName = 'stop') {
   const metrics = extractTokenMetrics(payload);
   const models = collectModels(payload, meta.model);
 
-  return withGeneration(
-    {
-      adapter: meta.adapter,
-      event: 'stop',
-      type: 'stop',
-      session_id: meta.sessionId,
-      ts: meta.ts,
-      model: models[0] || meta.model,
-      models,
-      metrics,
-      status: payload.status || payload.reason || payload.stop_reason || null,
-    },
-    meta
+  return withSubagent(
+    withGeneration(
+      {
+        adapter: meta.adapter,
+        event: eventName,
+        type: 'stop',
+        session_id: meta.sessionId,
+        ts: meta.ts,
+        model: models[0] || meta.model,
+        models,
+        metrics,
+        status: payload.status || payload.reason || payload.stop_reason || null,
+      },
+      meta
+    ),
+    payload
   );
 }
 
-function extractTokenMetrics(payload) {
-  const sources = [
+function normalizeSubagent(payload, meta, eventName) {
+  const metrics = extractTokenMetrics(payload);
+  const models = collectModels(payload, meta.model || payload.subagent_model || payload.model);
+  const event = {
+    adapter: meta.adapter,
+    event: eventName,
+    type: eventName === 'subagentStop' ? 'subagent_stop' : 'subagent_start',
+    session_id: meta.sessionId,
+    ts: meta.ts,
+    model: models[0] || meta.model || payload.subagent_model || null,
+    models,
+    status: payload.status || null,
+    duration_ms: payload.duration_ms ?? payload.durationMs ?? null,
+    message_count: payload.message_count ?? payload.messageCount ?? null,
+    tool_call_count: payload.tool_call_count ?? payload.toolCallCount ?? null,
+    task: payload.task || payload.description || null,
+  };
+  if (metrics) event.metrics = metrics;
+  return withSubagent(withGeneration(event, meta), payload);
+}
+
+const TOKEN_FIELD_GROUPS = {
+  input_tokens: ['input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens'],
+  output_tokens: ['output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens'],
+  cache_read_input_tokens: [
+    'cache_read_input_tokens',
+    'cacheReadInputTokens',
+    'cache_read_tokens',
+    'cacheReadTokens',
+  ],
+  cache_creation_input_tokens: [
+    'cache_creation_input_tokens',
+    'cacheCreationInputTokens',
+    'cache_write_tokens',
+    'cacheWriteTokens',
+  ],
+};
+
+function tokenSources(payload) {
+  return [
     payload.token_usage,
     payload.tokenUsage,
     payload.usage,
@@ -345,6 +425,25 @@ function extractTokenMetrics(payload) {
     payload.conversation_tokens,
     payload,
   ].filter(Boolean);
+}
+
+function hasTokenFields(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  for (const src of tokenSources(payload)) {
+    if (!src || typeof src !== 'object') continue;
+    for (const keys of Object.values(TOKEN_FIELD_GROUPS)) {
+      for (const key of keys) {
+        if (src[key] != null && Number.isFinite(Number(src[key]))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function extractTokenMetrics(payload) {
+  // Cursor omits token fields on some stop/subagent payloads. Keep that
+  // distinct from a measured zero so reports do not invent a $0 turn.
+  if (!hasTokenFields(payload)) return null;
 
   const metrics = {
     input_tokens: 0,
@@ -353,35 +452,14 @@ function extractTokenMetrics(payload) {
     cache_creation_input_tokens: 0,
   };
 
-  for (const src of sources) {
-    metrics.input_tokens =
-      pickNum(src, [
-        'input_tokens',
-        'inputTokens',
-        'prompt_tokens',
-        'promptTokens',
-      ]) || metrics.input_tokens;
-    metrics.output_tokens =
-      pickNum(src, [
-        'output_tokens',
-        'outputTokens',
-        'completion_tokens',
-        'completionTokens',
-      ]) || metrics.output_tokens;
+  for (const src of tokenSources(payload)) {
+    metrics.input_tokens = pickNum(src, TOKEN_FIELD_GROUPS.input_tokens) || metrics.input_tokens;
+    metrics.output_tokens = pickNum(src, TOKEN_FIELD_GROUPS.output_tokens) || metrics.output_tokens;
     metrics.cache_read_input_tokens =
-      pickNum(src, [
-        'cache_read_input_tokens',
-        'cacheReadInputTokens',
-        'cache_read_tokens',
-        'cacheReadTokens',
-      ]) || metrics.cache_read_input_tokens;
+      pickNum(src, TOKEN_FIELD_GROUPS.cache_read_input_tokens) || metrics.cache_read_input_tokens;
     metrics.cache_creation_input_tokens =
-      pickNum(src, [
-        'cache_creation_input_tokens',
-        'cacheCreationInputTokens',
-        'cache_write_tokens',
-        'cacheWriteTokens',
-      ]) || metrics.cache_creation_input_tokens;
+      pickNum(src, TOKEN_FIELD_GROUPS.cache_creation_input_tokens) ||
+      metrics.cache_creation_input_tokens;
   }
 
   return metrics;
@@ -412,9 +490,12 @@ module.exports = {
   // exported for tests
   pickSessionId,
   pickGenerationId,
+  pickSubagentId,
   normalizeToolUse,
   normalizeShell,
   normalizeStop,
   normalizeCompact,
+  normalizeSubagent,
   extractTokenMetrics,
+  hasTokenFields,
 };

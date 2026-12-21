@@ -704,6 +704,7 @@
   }
 
   function formatTokenSummaryHtml(metrics) {
+    if (metrics && metrics.measured === false) return 'unmeasured';
     var m = metrics || {};
     var input = m.input_tokens || 0;
     var uncached = m.uncached_input_tokens != null ? m.uncached_input_tokens : input;
@@ -947,17 +948,17 @@
         '" data-session-id="' + escapeHtml(s.session_id) + '">' +
         '<div class="session-row">' +
         '<div class="session-id">' + escapeHtml(shortId(s.session_id)) + '</div>' +
-        '<div class="session-cost">' + escapeHtml(s.estimated_cost_fmt || formatCost(s.estimated_cost)) + '</div>' +
+        '<div class="session-cost">' + escapeHtml(s.measured === false ? 'unmeasured' : (s.estimated_cost_fmt || formatCost(s.estimated_cost))) + '</div>' +
         '</div>' +
         '<div class="session-meta">' +
         '<span class="waste-pill' + (waste ? '' : ' none') + '">' + escapeHtml(waste ? wasteLabel : 'No waste') + '</span>' +
-        '<span ' + tokenTip(s.input_tokens) + '>' + escapeHtml(formatCompactTokens(s.input_tokens)) + ' in</span>' +
+        '<span ' + (s.measured === false ? '' : tokenTip(s.input_tokens)) + '>' + escapeHtml(s.measured === false ? 'unmeasured' : formatCompactTokens(s.input_tokens) + ' in') + '</span>' +
         '<span>' + escapeHtml(String(s.total_tool_calls || 0)) + ' tools</span>' +
         '</div>' +
         '<div class="session-sub">' +
         escapeHtml(formatWhen(s.started_at)) + ' · ' +
         escapeHtml(s.duration || '—') + ' · ' +
-        escapeHtml(models) + ' · cache ' + escapeHtml(formatPct(s.cache_read_share_pct)) +
+        escapeHtml(models) + (s.measured === false ? ' · tokens unmeasured' : ' · cache ' + escapeHtml(formatPct(s.cache_read_share_pct))) +
         '</div></button></li>';
     }).join('');
   }
@@ -1075,12 +1076,16 @@
       ' · ' + escapeHtml((detail.models || []).join(', ') || '—') +
       ' · ' + escapeHtml(String(detail.total_tool_calls || 0)) + ' tool calls' +
       (detail.compactions ? ' · ' + escapeHtml(String(detail.compactions)) + ' compaction' + (detail.compactions === 1 ? '' : 's') : '') +
+      (detail.subagents && (detail.subagents.started || detail.subagents.stopped)
+        ? ' · ' + escapeHtml(String(detail.subagents.started || 0)) + ' subagent' + ((detail.subagents.started || 0) === 1 ? '' : 's')
+        : '') +
       '</div>' +
       '<div class="stat-row">' +
       '<div class="stat"><div class="stat-label">Estimated cost</div><div class="stat-value">' +
-      escapeHtml(detail.estimated_cost_fmt || formatCost(detail.estimated_cost)) + '</div></div>' +
+      escapeHtml(detail.measured === false ? 'unmeasured' : (detail.estimated_cost_fmt || formatCost(detail.estimated_cost))) + '</div></div>' +
       '<div class="stat"><div class="stat-label">Input tokens</div><div class="stat-value" ' +
-      tokenTip(metrics.input_tokens) + '>' + escapeHtml(formatCompactTokens(metrics.input_tokens)) + '</div></div>' +
+      (detail.measured === false ? '' : tokenTip(metrics.input_tokens)) + '>' +
+      escapeHtml(detail.measured === false ? 'unmeasured' : formatCompactTokens(metrics.input_tokens)) + '</div></div>' +
       '<div class="stat"><div class="stat-label">Turns</div><div class="stat-value">' +
       escapeHtml(String(detail.total_llm_turns || 0)) + '</div></div>' +
       '</div>' +

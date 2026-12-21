@@ -55,7 +55,7 @@ describe('multi-root workspace resolution', () => {
       const result = runCli(['init'], { cwd: repoB });
       assert.equal(result.status, 0, result.stderr);
       const data = readHooksJson(repoB);
-      for (const event of ['postToolUse', 'afterShellExecution', 'stop', 'preCompact']) {
+      for (const event of ['postToolUse', 'afterShellExecution', 'afterAgentResponse', 'stop', 'preCompact', 'subagentStart', 'subagentStop']) {
         const cmd = data.hooks[event][0].command;
         assert.match(cmd, new RegExp(`tokenprof hook ${event}`));
         assert.ok(cmd.includes(`--root ${shellQuote(repoB)}`) || cmd.includes(`--root ${repoB}`));

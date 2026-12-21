@@ -4,7 +4,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const TOKENPROF_MARKER = 'tokenprof';
-const HOOK_EVENTS = ['postToolUse', 'afterShellExecution', 'stop', 'preCompact'];
+const HOOK_EVENTS = [
+  'postToolUse',
+  'afterShellExecution',
+  'afterAgentResponse',
+  'stop',
+  'preCompact',
+  'subagentStart',
+  'subagentStop',
+];
 
 function hooksJsonPath(workspaceRoot) {
   return path.join(workspaceRoot, '.cursor', 'hooks.json');
