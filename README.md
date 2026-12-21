@@ -120,20 +120,30 @@ Aggregates recent sessions into the top 2–4 quantified bottlenecks with a conc
 
 ### `tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]`
 
-Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), and concrete offenders (`inspect`) sorted by estimated impact. The prompt asks the model to write any proposed rule in **English only**, and to keep the rule **generalist** so it still saves tokens on later, different sessions of the project.
+Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), concrete offenders (`inspect`) sorted by estimated impact, and **this repository's own conventions** (package manager, test/lint/typecheck commands, commands actually observed in the sessions, short excerpts of existing agent files, and bench task ids when `tokenprof.bench.json` exists). The prompt asks the model to write any proposed rule in **English only**, keep it reusable on later sessions of the project, use the commands this repo actually defines, scope Cursor rules with `globs` when they should not apply to every conversation, and filter noisy commands at the source.
 
 ```bash
 tokenprof optimize                  # last 10 sessions → Markdown prompt on stdout
 tokenprof optimize --session sess-a # scope to one session (id or prefix)
 tokenprof optimize --last 5 --copy  # also copy to the system clipboard
 tokenprof optimize --redact -o      # → .tokenprof/reports/optimize-<timestamp>.md
+tokenprof optimize --check-rule .cursor/rules/token-hygiene.mdc
+tokenprof mark sess-a --task fix-login --pass
+tokenprof check sess-b --task fix-login --check "npm test"
+tokenprof optimize --verdict sess-a sess-b --task fix-login
 ```
+
+`--check-rule` rejects a generated rule that combines `alwaysApply: true` with a "this repo only" disclaimer, redirects a noisy command to a file, tells the agent to stop as soon as one edit is named, or ignores the commands discovered in this repository. Exit code `1` means the rule failed the check.
+
+`--verdict` is the success-gated close of the loop. Both sessions must be marked successful (`mark` or `check`). Exit codes: `0` GAIN (top waste driver or cost dropped), `2` NO GAIN, `1` INVALID (unmarked, failed, or different tasks). A cheaper failed run is never treated as a win. When bench runs exist, the verdict also prints comparable bench cost deltas.
 
 `--copy` uses platform-native clipboard tools (`pbcopy` on macOS, `wl-copy` / `xclip` / `xsel` on Linux, `clip` on Windows) and prints a helpful error if none are available.
 
 ### `tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]`
 
-Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, and Advise tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
+Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, Advise, and Optimize tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
+
+Overview shows whether each session is marked pass, fail, or unmarked. Compare shows the same success-gated verdict as `tokenprof optimize --verdict`: GAIN, NO GAIN, or INVALID. The Optimize tab lists the project conventions used by the prompt, checks existing `.cursor/rules` files against the optimize quality bar, and summarizes bench runs when they exist. Marking a session and recording a bench run stay CLI actions, so the dashboard remains read-only.
 
 ```bash
 tokenprof ui
@@ -159,7 +169,7 @@ tokenprof advise — 2 session(s)
 
 2. Noisy shell output flooding context
    Evidence: 1/2 session(s) had shell outputs ≥5KB (largest 14KB).
-   Try next: Pipe shell commands through filters…
+   Try next: Filter noisy commands at the source…
 ```
 
 ### Turns, cache, and compaction
@@ -239,7 +249,7 @@ src/
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
   commands/      # init, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, optimize, ui
-  lib/           # storage, pricing, redact, analyze, format, optimize, clipboard, hooks, ui-data
+  lib/           # storage, pricing, redact, analyze, format, optimize, optimize-verdict, rule-check, project-conventions, clipboard, hooks, ui-data, ui-loop
   ui/            # self-contained local dashboard HTML (no external assets)
 ```
 

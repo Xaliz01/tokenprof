@@ -6,6 +6,7 @@ const { resolveWorkspaceRoot, toRepoRelativePath, sessionsPath } = require('./wo
 const { readEvents, groupSessions, recentSessions } = require('./storage');
 const { analyzeSession, summarizeForReport, adviseFromSessions } = require('./analyze');
 const { createRedactor } = require('./redact');
+const { sessionOutcome } = require('./annotations');
 
 /**
  * Resolve which JSONL file to read.
@@ -87,6 +88,7 @@ function buildUiData(options = {}) {
       waste_count: Array.isArray(a.waste_signals) ? a.waste_signals.length : 0,
       exploration_before_pct: a.exploration?.before_pct ?? 0,
       duration_ms: a.duration_ms ?? 0,
+      outcome: sessionOutcome(workspaceRoot, a.session_id),
     };
   });
   let advise = adviseFromSessions(analyses);

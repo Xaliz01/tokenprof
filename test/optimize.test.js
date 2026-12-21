@@ -78,9 +78,22 @@ describe('optimize prompt generation', () => {
     assert.match(prompt, /## Concrete offenders/);
     assert.match(prompt, /## How to close the loop/);
     assert.match(prompt, /English only/);
-    assert.match(prompt, /generalist and reusable/);
+    assert.match(prompt, /reusable/);
     assert.match(prompt, /examples.*waste patterns/i);
+    assert.match(prompt, /project-specific conventions/);
+    assert.match(prompt, /alwaysApply: false/);
+    assert.match(prompt, /alwaysApply: true/);
+    assert.match(prompt, /globs/);
+    assert.match(prompt, /multi-root workspace/);
+    assert.match(prompt, /command that runs/);
+    assert.match(prompt, /Do \*\*not\*\* restate defaults/);
+    assert.doesNotMatch(prompt, /write outputs to files/i);
     assert.ok(prompt.length < 12_000, 'prompt should stay compact');
+  });
+
+  it('includes the repository name when provided', () => {
+    const prompt = buildOptimizePrompt(analyses, { repo: 'subscriptions' });
+    assert.match(prompt, /Repository: `subscriptions`/);
   });
 
   it('scopes a single-session prompt', () => {
@@ -89,7 +102,7 @@ describe('optimize prompt generation', () => {
     const prompt = buildOptimizePrompt(one, { sessionId: one[0].session_id });
     assert.match(prompt, /Target session/);
     assert.match(prompt, new RegExp(one[0].session_id));
-    assert.match(prompt, /generalist English rule/);
+    assert.match(prompt, /reusable English rule/);
     assert.doesNotMatch(prompt, /\| Session \| Cost \|/);
   });
 
@@ -162,6 +175,8 @@ describe('tokenprof optimize CLI', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /tokenprof optimization brief/);
     assert.match(result.stdout, /Top waste drivers/);
+    assert.match(result.stdout, new RegExp(`Repository: \`${path.basename(dir)}\``));
+    assert.match(result.stdout, /Filter noisy commands at the source/);
   });
 
   it('supports --session scoping', () => {
@@ -183,6 +198,8 @@ describe('tokenprof optimize CLI', () => {
     assert.doesNotMatch(result.stdout, /AcmeCorpSecretWidget/);
     assert.doesNotMatch(result.stdout, /packages\/acme-core/);
     assert.doesNotMatch(result.stdout, /internalBillingPipeline/);
+    assert.match(result.stdout, /Repository: `repo`/);
+    assert.doesNotMatch(result.stdout, new RegExp(path.basename(dir)));
   });
 
   it('writes default -o path under .tokenprof/reports/', () => {
@@ -237,6 +254,8 @@ describe('tokenprof optimize CLI', () => {
     assert.match(result.stdout, /tokenprof optimize/);
     assert.match(result.stdout, /--copy/);
     assert.match(result.stdout, /--session/);
+    assert.match(result.stdout, /--check-rule/);
+    assert.match(result.stdout, /--verdict/);
   });
 });
 
@@ -270,6 +289,8 @@ describe('GET /api/optimize', () => {
     assert.ok(data.prompt.includes('tokenprof optimization brief'));
     assert.ok(data.sessions_analyzed >= 2);
     assert.equal(data.session_id, null);
+    assert.match(data.prompt, /Repository:/);
+    assert.match(data.prompt, /globs/);
   });
 
   it('scopes with ?session= and respects --redact lock', async () => {

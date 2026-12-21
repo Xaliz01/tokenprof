@@ -14,6 +14,12 @@ const {
 } = require('./format');
 const { formatImpactSuffix, impactSortKey } = require('./waste-impact');
 const { readEventsFromFile, resolveSessionsFile } = require('./ui-data');
+const {
+  discoverProjectConventions,
+  formatProjectConventions,
+  redactProjectConventions,
+} = require('./project-conventions');
+const { readBenchConfig } = require('./bench');
 
 const AGENT_INSTRUCTIONS = [
   'Analyze the real tokenprof session metrics below from this repository.',
@@ -22,12 +28,17 @@ const AGENT_INSTRUCTIONS = [
   '',
   'Your proposal must:',
   '1. Name the waste pattern(s) it prevents (re-reads, noisy shell dumps, exploration thrash, search spam, etc.).',
-  '2. Stay minimal — one focused rule (or at most two).',
+  '2. Stay minimal — one focused rule (or at most two). Keep the rule itself short enough to stay in context on every later turn.',
   '3. Write every proposed rule, filename, heading, and instruction in **English only**, even if this brief or the surrounding conversation is in another language.',
-  '4. Make the rule **generalist and reusable** across future sessions of this project. Treat the sessions below as evidence of recurring waste patterns, not as a script for those specific tasks.',
+  '4. Make the rule **reusable** across future sessions of this project. Treat the sessions below as evidence of recurring waste patterns, not as a script for those specific tasks.',
   '5. Do not encode one-off task details (a single feature, ticket, file, or command) unless they represent a durable project convention that will apply to later work.',
-  '6. Prefer pattern-level guidance (how to explore, how to re-read, how to run noisy commands) over session-specific checklists. Session-specific rules rarely save tokens on later prompts.',
-  '7. Explain how to verify the gain: re-run a comparable task, then `tokenprof compare <before-session> <after-session>`.',
+  '6. Prefer **project-specific conventions** over generic agent advice. Use the Project conventions section: write the test, lint, and typecheck commands this repository actually defines, plus architecture entry points such as the spec, port, or direct caller. Do not invent commands from another stack.',
+  '7. Do **not** restate defaults that modern coding agents already follow, such as using Read instead of `cat`, grepping before opening a huge file, or avoiding an unfiltered dump of a source file.',
+  '8. Scope a Cursor `.mdc` rule correctly. In a single-repository workspace, `alwaysApply: true` is fine for a repo-wide rule. In a multi-root workspace, or when the rule only covers a subtree, set `globs` (for example `<repo>/**`) and `alwaysApply: false`. Do not combine `alwaysApply: true` with a "this repo only" disclaimer.',
+  '9. Constrain the **command that runs**. Shell output enters context automatically, so a rule that only says "do not paste the full log" is too late. Prefer native quiet flags and short pipes (`--silent`, `--onlyFailures`, `| tail -n 60`) over redirecting a command to a temp file and reading it back.',
+  '10. Keep exploration guidance safe: start from the files named by the task, their spec, and direct callers, then expand when types, contracts, or coupled code require it. Do not tell the agent to stop as soon as one edit location is named.',
+  '11. Do not micro-manage reads with mandatory `offset`/`limit` slices around every symbol. Slice only when a file is large enough that a full Read would waste context, and re-read only after the file changed or a different region is needed.',
+  '12. Explain how to verify the gain: check the proposed rule with `tokenprof optimize --check-rule <path>`, re-run a comparable task, mark both sessions successful with `tokenprof mark` or `tokenprof check`, then run `tokenprof optimize --verdict <baseline-session> <after-session>`. A real gain is a drop in the top waste driver (largest shell output, re-reads, or exploration %) while both tasks still succeed. A cheaper failed or unmarked run is not a win.',
 ].join('\n');
 
 /**
@@ -135,6 +146,36 @@ function truncate(s, n) {
   return `${str.slice(0, n - 1)}…`;
 }
 
+function baselineProgress(analyses) {
+  const list = Array.isArray(analyses) ? analyses : [];
+  let largestShell = 0;
+  let hottestReads = 0;
+  let hottestPath = null;
+  let explorationSum = 0;
+
+  for (const a of list) {
+    largestShell = Math.max(largestShell, Number(a.largest_shell_output) || 0);
+    explorationSum += Number(a.exploration?.before_pct) || 0;
+    for (const f of a.hottest_files || []) {
+      const reads = Number(f.read_count) || 0;
+      if (reads > hottestReads) {
+        hottestReads = reads;
+        hottestPath = f.path || null;
+      }
+    }
+  }
+
+  return {
+    session_ids: list.map((a) => a.session_id).filter(Boolean),
+    largest_shell_output: largestShell,
+    hottest_reads: hottestReads,
+    hottest_path: hottestPath,
+    avg_exploration_before_pct: list.length
+      ? Math.round((explorationSum / list.length) * 10) / 10
+      : 0,
+  };
+}
+
 function summarizeMetrics(analyses) {
   let totalCost = 0;
   let totalTools = 0;
@@ -180,6 +221,8 @@ function summarizeMetrics(analyses) {
  * @param {object} [options]
  * @param {object} [options.advice] Precomputed adviseFromSessions result
  * @param {string|null} [options.sessionId] When scoped to one session
+ * @param {string|null} [options.repo] Repository name shown in the brief
+ * @param {object|null} [options.conventions] Discovered project conventions
  */
 function buildOptimizePrompt(analyses, options = {}) {
   const list = Array.isArray(analyses) ? analyses : [];
@@ -187,6 +230,9 @@ function buildOptimizePrompt(analyses, options = {}) {
   const metrics = summarizeMetrics(list);
   const offenders = collectOffenders(list);
   const sessionId = options.sessionId || null;
+  const repo = options.repo ? String(options.repo) : null;
+  const conventions = options.conventions || null;
+  const baseline = baselineProgress(list);
 
   const lines = [];
   lines.push('# tokenprof optimization brief');
@@ -196,10 +242,13 @@ function buildOptimizePrompt(analyses, options = {}) {
   lines.push('');
 
   lines.push('## Scope');
+  if (repo) {
+    lines.push(`- Repository: \`${repo}\``);
+  }
   if (sessionId) {
     lines.push(`- Target session: \`${sessionId}\``);
     lines.push(
-      '- This brief is scoped to one session as **evidence**. Still write a generalist English rule that should help later, different tasks in this repository.'
+      '- This brief is scoped to one session as **evidence**. Still write a reusable English rule that should help later, different tasks in this repository.'
     );
   } else {
     lines.push(`- Recent sessions analyzed: **${metrics.sessions}**`);
@@ -212,8 +261,8 @@ function buildOptimizePrompt(analyses, options = {}) {
     lines.push('');
     lines.push('## How to close the loop');
     lines.push('1. Capture a baseline session with tokenprof hooks installed.');
-    lines.push('2. Apply a small workflow / rules change.');
-    lines.push('3. Re-run a comparable task and verify with `tokenprof compare <before> <after>`.');
+    lines.push('2. Apply a small workflow / rules change, then check it with `tokenprof optimize --check-rule <path>`.');
+    lines.push('3. Re-run a comparable task, mark both sessions successful, and verify with `tokenprof optimize --verdict <before> <after>`.');
     return lines.join('\n');
   }
 
@@ -224,6 +273,11 @@ function buildOptimizePrompt(analyses, options = {}) {
   );
   lines.push(`- Tool calls: **${metrics.total_tool_calls}**`);
   lines.push(`- Waste signals: **${metrics.waste_signal_count}**`);
+  lines.push('');
+
+  for (const line of formatProjectConventions(conventions)) {
+    lines.push(line);
+  }
   lines.push('');
 
   lines.push('## Session snapshot');
@@ -270,7 +324,7 @@ function buildOptimizePrompt(analyses, options = {}) {
 
   lines.push('## Concrete offenders (deduplicated, highest impact first)');
   lines.push(
-    'These files and commands are **examples** of waste patterns. Generalize them into reusable rules; do not write a rule that only applies to these specific paths or commands unless they are durable project conventions.'
+    'These files and commands are **examples** of waste patterns. Turn durable command patterns (test, lint, git, GitHub CLI) into reusable project conventions. Do not write a rule that only applies to these specific paths, and do not turn one-off file reads into generic Read/Grep advice.'
   );
   if (!offenders.length) {
     lines.push('_No concrete file/shell offenders above thresholds._');
@@ -283,9 +337,30 @@ function buildOptimizePrompt(analyses, options = {}) {
 
   lines.push('## How to close the loop');
   lines.push('1. Apply the proposed rule / workflow change.');
-  lines.push('2. Run a comparable agent task with tokenprof hooks still installed.');
-  lines.push('3. Verify with `tokenprof compare <before-session> <after-session>` (cost, tokens, tool calls, exploration %).');
-  lines.push('4. Keep iterating on the top remaining waste driver only.');
+  lines.push('2. Check the generated rule with `tokenprof optimize --check-rule <path>`.');
+  lines.push('3. Run a comparable agent task with tokenprof hooks still installed.');
+  lines.push('4. Mark both sessions successful with `tokenprof mark <session> --task <id> --pass` or `tokenprof check`.');
+  if (baseline.session_ids.length) {
+    lines.push(
+      `5. Verdict against a baseline session from this brief: ${baseline.session_ids
+        .map((id) => `\`${id}\``)
+        .join(', ')}. Use \`tokenprof optimize --verdict <baseline-session> <after-session>\`.`
+    );
+  } else {
+    lines.push(
+      '5. Verify with `tokenprof optimize --verdict <before-session> <after-session>`.'
+    );
+  }
+  lines.push('6. A real gain is a drop in the top waste driver while both tasks still succeed. Watch:');
+  lines.push(`   - Largest shell output: **${baseline.largest_shell_output}** chars`);
+  if (baseline.hottest_path) {
+    lines.push(
+      `   - Hottest re-read: \`${baseline.hottest_path}\` × **${baseline.hottest_reads}**`
+    );
+  }
+  lines.push(`   - Exploration before first Write: **${baseline.avg_exploration_before_pct}%**`);
+  lines.push('   - Estimated cost, input tokens, and tool calls');
+  lines.push('7. The verdict uses the same deltas as `tokenprof compare --require-success`. Keep iterating on the top remaining waste driver only. A cheaper failed or unmarked run is not a win.');
 
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
@@ -299,12 +374,15 @@ function buildOptimizeResult(analyses, options = {}) {
   const metrics = summarizeMetrics(list);
   const offenders = collectOffenders(list);
   const sessionId = options.sessionId || null;
-  const prompt = buildOptimizePrompt(list, { ...options, advice, sessionId });
+  const conventions = options.conventions || null;
+  const prompt = buildOptimizePrompt(list, { ...options, advice, sessionId, conventions });
 
   return {
     session_id: sessionId,
     sessions_analyzed: metrics.sessions,
     metrics,
+    project_conventions: conventions,
+    baseline: baselineProgress(list),
     advice: {
       sessions_analyzed: advice.sessions_analyzed ?? metrics.sessions,
       total_estimated_cost: advice.total_estimated_cost,
@@ -315,6 +393,22 @@ function buildOptimizeResult(analyses, options = {}) {
     offenders,
     prompt,
   };
+}
+
+function loadBenchTaskIds(workspaceRoot) {
+  try {
+    const config = readBenchConfig(workspaceRoot);
+    return (config?.tasks || []).map((task) => task && task.id).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function discoverOptimizeConventions(workspaceRoot, sessions) {
+  return discoverProjectConventions(workspaceRoot, {
+    sessions,
+    benchTasks: loadBenchTaskIds(workspaceRoot),
+  });
 }
 
 function seedOptimizeRedactor(redactor, sessions, analyses, workspaceRoot) {
@@ -375,9 +469,23 @@ function buildOptimizeData(options = {}) {
     const repoName = path.basename(workspaceRoot);
     const redactor = createRedactor({ repoName });
     seedOptimizeRedactor(redactor, sessions, analyses, workspaceRoot);
+    const discovered = discoverOptimizeConventions(workspaceRoot, sessions);
+    for (const cmd of discovered.commands || []) {
+      if (cmd.invoke) redactor.redactShell(cmd.invoke);
+      if (cmd.runs) redactor.redactShell(cmd.runs);
+    }
+    for (const item of discovered.observed_commands || []) {
+      if (item.command) redactor.redactShell(item.command);
+    }
     analyses = analyses.map((a) => redactor.redactObject(a));
     const advice = redactor.redactObject(adviseFromSessions(analyses));
-    const result = buildOptimizeResult(analyses, { advice, sessionId });
+    const conventions = redactProjectConventions(discovered, redactor);
+    const result = buildOptimizeResult(analyses, {
+      advice,
+      sessionId,
+      repo: 'repo',
+      conventions,
+    });
     return {
       ...result,
       redact: true,
@@ -387,12 +495,14 @@ function buildOptimizeData(options = {}) {
     };
   }
 
-  const result = buildOptimizeResult(analyses, { sessionId });
+  const repo = path.basename(workspaceRoot);
+  const conventions = discoverOptimizeConventions(workspaceRoot, sessions);
+  const result = buildOptimizeResult(analyses, { sessionId, repo, conventions });
   return {
     ...result,
     redact: false,
     redact_locked: forceRedact,
-    repo: path.basename(workspaceRoot),
+    repo,
     workspace_root: workspaceRoot,
   };
 }
@@ -411,6 +521,7 @@ module.exports = {
   AGENT_INSTRUCTIONS,
   collectOffenders,
   summarizeMetrics,
+  baselineProgress,
   buildOptimizePrompt,
   buildOptimizeResult,
   buildOptimizeData,
