@@ -120,7 +120,7 @@ Aggregates recent sessions into the top 2–4 quantified bottlenecks with a conc
 
 ### `tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]`
 
-Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), and concrete offenders (`inspect`) sorted by estimated impact. The prompt asks the model to write any proposed rule in **English only**, and to keep the rule **generalist** so it still saves tokens on later, different sessions of the project.
+Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), and concrete offenders (`inspect`) sorted by estimated impact. The prompt asks the model to write any proposed rule in **English only**, keep it reusable on later sessions of the project, prefer this repo's command conventions over generic agent advice, scope Cursor rules with `globs` when they should not apply to every conversation, and filter noisy commands at the source.
 
 ```bash
 tokenprof optimize                  # last 10 sessions → Markdown prompt on stdout
@@ -159,7 +159,7 @@ tokenprof advise — 2 session(s)
 
 2. Noisy shell output flooding context
    Evidence: 1/2 session(s) had shell outputs ≥5KB (largest 14KB).
-   Try next: Pipe shell commands through filters…
+   Try next: Filter noisy commands at the source…
 ```
 
 ### Turns, cache, and compaction

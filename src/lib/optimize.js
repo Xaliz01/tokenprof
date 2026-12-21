@@ -22,12 +22,17 @@ const AGENT_INSTRUCTIONS = [
   '',
   'Your proposal must:',
   '1. Name the waste pattern(s) it prevents (re-reads, noisy shell dumps, exploration thrash, search spam, etc.).',
-  '2. Stay minimal — one focused rule (or at most two).',
+  '2. Stay minimal — one focused rule (or at most two). Keep the rule itself short enough to stay in context on every later turn.',
   '3. Write every proposed rule, filename, heading, and instruction in **English only**, even if this brief or the surrounding conversation is in another language.',
-  '4. Make the rule **generalist and reusable** across future sessions of this project. Treat the sessions below as evidence of recurring waste patterns, not as a script for those specific tasks.',
+  '4. Make the rule **reusable** across future sessions of this project. Treat the sessions below as evidence of recurring waste patterns, not as a script for those specific tasks.',
   '5. Do not encode one-off task details (a single feature, ticket, file, or command) unless they represent a durable project convention that will apply to later work.',
-  '6. Prefer pattern-level guidance (how to explore, how to re-read, how to run noisy commands) over session-specific checklists. Session-specific rules rarely save tokens on later prompts.',
-  '7. Explain how to verify the gain: re-run a comparable task, then `tokenprof compare <before-session> <after-session>`.',
+  '6. Prefer **project-specific conventions** over generic agent advice: this repo\'s test, lint, git, and GitHub CLI commands, plus architecture entry points such as the spec, port, or direct caller. Durable command patterns save more tokens than restating how to explore a codebase.',
+  '7. Do **not** restate defaults that modern coding agents already follow, such as using Read instead of `cat`, grepping before opening a huge file, or avoiding an unfiltered dump of a source file.',
+  '8. Scope a Cursor `.mdc` rule correctly. In a single-repository workspace, `alwaysApply: true` is fine for a repo-wide rule. In a multi-root workspace, or when the rule only covers a subtree, set `globs` (for example `<repo>/**`) and `alwaysApply: false`. Do not combine `alwaysApply: true` with a "this repo only" disclaimer.',
+  '9. Constrain the **command that runs**. Shell output enters context automatically, so a rule that only says "do not paste the full log" is too late. Prefer native quiet flags and short pipes (`--silent`, `--onlyFailures`, `| tail -n 60`) over redirecting a command to a temp file and reading it back.',
+  '10. Keep exploration guidance safe: start from the files named by the task, their spec, and direct callers, then expand when types, contracts, or coupled code require it. Do not tell the agent to stop as soon as one edit location is named.',
+  '11. Do not micro-manage reads with mandatory `offset`/`limit` slices around every symbol. Slice only when a file is large enough that a full Read would waste context, and re-read only after the file changed or a different region is needed.',
+  '12. Explain how to verify the gain: re-run a comparable task, then `tokenprof compare <before-session> <after-session>`.',
 ].join('\n');
 
 /**
@@ -180,6 +185,7 @@ function summarizeMetrics(analyses) {
  * @param {object} [options]
  * @param {object} [options.advice] Precomputed adviseFromSessions result
  * @param {string|null} [options.sessionId] When scoped to one session
+ * @param {string|null} [options.repo] Repository name shown in the brief
  */
 function buildOptimizePrompt(analyses, options = {}) {
   const list = Array.isArray(analyses) ? analyses : [];
@@ -187,6 +193,7 @@ function buildOptimizePrompt(analyses, options = {}) {
   const metrics = summarizeMetrics(list);
   const offenders = collectOffenders(list);
   const sessionId = options.sessionId || null;
+  const repo = options.repo ? String(options.repo) : null;
 
   const lines = [];
   lines.push('# tokenprof optimization brief');
@@ -196,10 +203,13 @@ function buildOptimizePrompt(analyses, options = {}) {
   lines.push('');
 
   lines.push('## Scope');
+  if (repo) {
+    lines.push(`- Repository: \`${repo}\``);
+  }
   if (sessionId) {
     lines.push(`- Target session: \`${sessionId}\``);
     lines.push(
-      '- This brief is scoped to one session as **evidence**. Still write a generalist English rule that should help later, different tasks in this repository.'
+      '- This brief is scoped to one session as **evidence**. Still write a reusable English rule that should help later, different tasks in this repository.'
     );
   } else {
     lines.push(`- Recent sessions analyzed: **${metrics.sessions}**`);
@@ -270,7 +280,7 @@ function buildOptimizePrompt(analyses, options = {}) {
 
   lines.push('## Concrete offenders (deduplicated, highest impact first)');
   lines.push(
-    'These files and commands are **examples** of waste patterns. Generalize them into reusable rules; do not write a rule that only applies to these specific paths or commands unless they are durable project conventions.'
+    'These files and commands are **examples** of waste patterns. Turn durable command patterns (test, lint, git, GitHub CLI) into reusable project conventions. Do not write a rule that only applies to these specific paths, and do not turn one-off file reads into generic Read/Grep advice.'
   );
   if (!offenders.length) {
     lines.push('_No concrete file/shell offenders above thresholds._');
@@ -377,7 +387,7 @@ function buildOptimizeData(options = {}) {
     seedOptimizeRedactor(redactor, sessions, analyses, workspaceRoot);
     analyses = analyses.map((a) => redactor.redactObject(a));
     const advice = redactor.redactObject(adviseFromSessions(analyses));
-    const result = buildOptimizeResult(analyses, { advice, sessionId });
+    const result = buildOptimizeResult(analyses, { advice, sessionId, repo: 'repo' });
     return {
       ...result,
       redact: true,
@@ -387,12 +397,13 @@ function buildOptimizeData(options = {}) {
     };
   }
 
-  const result = buildOptimizeResult(analyses, { sessionId });
+  const repo = path.basename(workspaceRoot);
+  const result = buildOptimizeResult(analyses, { sessionId, repo });
   return {
     ...result,
     redact: false,
     redact_locked: forceRedact,
-    repo: path.basename(workspaceRoot),
+    repo,
     workspace_root: workspaceRoot,
   };
 }

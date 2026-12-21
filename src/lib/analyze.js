@@ -888,7 +888,7 @@ function adviseFromSessions(analyses) {
       title: 'Heavy pre-write exploration',
       evidence: `Across ${n} session(s), ${avgExplorationPct}% of Read/Grep calls happened before the first Write (avg ${Math.round(totals.explorationBefore / n)} exploration calls).`,
       experiment:
-        'Try a tighter brief: name the target files up front, or start with a single targeted Grep/Read before coding. Re-run and compare with `tokenprof compare`.',
+        'Start from the files named by the task, their spec, and direct callers, then expand when types or contracts require it. Re-run and compare with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.explorationSessionIds),
     });
   }
@@ -900,7 +900,7 @@ function adviseFromSessions(analyses) {
       title: 'Noisy shell output flooding context',
       evidence: `${totals.largeShellSessions}/${n} session(s) had shell outputs ≥5KB (largest ${Math.round(totals.maxShell / 1024)}KB)${formatImpactSuffix(totals.shellImpact)}.`,
       experiment:
-        'Pipe shell commands through filters (`| tail`, `| rg`, `--quiet`) or write outputs to files and Read slices instead of dumping full logs into the agent context.',
+        'Filter noisy commands at the source with native flags or short pipes (`--quiet`, `--onlyFailures`, `| tail -n 60`). Constrain the command that runs; do not redirect full logs to a temp file and Read them back.',
       session_ids: sessionIdsOrAll(totals.largeShellSessionIds),
     });
   }
@@ -921,7 +921,7 @@ function adviseFromSessions(analyses) {
       title: 'Hot files repeatedly re-read',
       evidence: `"${top.path}" was read ${top.reads} times across ${top.sessions} session(s). ${hotFiles.length} hot file(s) detected${formatImpactSuffix(top.impact)}.`,
       experiment:
-        'Keep a short working notes file the agent can append to, or ask it to Read with offset/limit once and reuse that context instead of full-file re-reads.',
+        'Re-read a file only after it changed or when a different region is needed. Slice with offset/limit only for large files; do not force tight slices around every symbol.',
       session_ids: sessionIdsOrAll(top.session_ids || []),
     });
   }
