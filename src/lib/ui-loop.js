@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { resolveWorkspaceRoot } = require('./workspace');
-const { readEvents, groupSessions, recentSessions } = require('./storage');
+const { readEvents, groupLinkedSessions, recentSessions } = require('./storage');
 const { readEventsFromFile, resolveSessionsFile } = require('./ui-data');
 const {
   discoverProjectConventions,
@@ -23,7 +23,7 @@ function loadBenchTaskIds(workspaceRoot) {
 function loadSessions(workspaceRoot, options) {
   const sessionsFile = resolveSessionsFile(workspaceRoot, options.file);
   const events = options.file ? readEventsFromFile(sessionsFile) : readEvents(workspaceRoot);
-  return recentSessions(groupSessions(events), options.last ?? 50);
+  return recentSessions(groupLinkedSessions(events, workspaceRoot), options.last ?? 50);
 }
 
 function isRuleFile(filePath) {

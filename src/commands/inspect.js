@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { resolveWorkspaceRoot, toRepoRelativePath } = require('../lib/workspace');
-const { readEvents, groupSessions, findSession } = require('../lib/storage');
+const { readEvents, groupLinkedSessions, findSession } = require('../lib/storage');
 const { analyzeSession } = require('../lib/analyze');
 const { formatInspect } = require('../lib/format');
 const { createRedactor } = require('../lib/redact');
@@ -11,7 +11,7 @@ const { resolveOutputTarget, writeCommandOutput } = require('../lib/output');
 async function inspectCommand(args) {
   const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
   const events = readEvents(workspaceRoot);
-  const sessions = groupSessions(events);
+  const sessions = groupLinkedSessions(events, workspaceRoot);
   const session = findSession(sessions, args.sessionId || args._[0]);
 
   if (!session) {
@@ -35,6 +35,12 @@ async function inspectCommand(args) {
     for (const f of analysis.hottest_files) redactor.redactPath(f.path);
     for (const sh of analysis.verbose_shell) redactor.redactShell(sh.command);
     analysis = redactor.redactObject(analysis);
+    if (analysis.subagents && Array.isArray(analysis.subagents.children)) {
+      analysis.subagents.children = analysis.subagents.children.map((child) => ({
+        ...child,
+        task: child.task ? redactor.redactText(String(child.task)) : child.task,
+      }));
+    }
   }
 
   const target = resolveOutputTarget(args, { command: 'inspect', workspaceRoot });

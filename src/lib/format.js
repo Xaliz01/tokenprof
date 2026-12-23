@@ -129,6 +129,7 @@ function formatReport(summaries, options = {}) {
     'CacheR',
     'Out',
     'Tools',
+    'Subs',
     'Waste',
   ];
 
@@ -137,6 +138,7 @@ function formatReport(summaries, options = {}) {
       .map(([k, v]) => `${k}:${v}`)
       .join(' ');
     const waste = (s.waste_signals || []).length;
+    const subs = Number(s.subagents && s.subagents.started) || 0;
     return [
       shortId(s.session_id),
       formatTs(s.started_at),
@@ -147,6 +149,7 @@ function formatReport(summaries, options = {}) {
       s.measured === false ? '-' : formatCompactTokens(s.cache_read_input_tokens ?? 0),
       s.measured === false ? '-' : formatCompactTokens(s.output_tokens ?? 0),
       toolStr || '-',
+      subs ? String(subs) : '-',
       waste ? String(waste) : '-',
     ];
   });
@@ -178,6 +181,7 @@ function formatReport(summaries, options = {}) {
     'right',
     'right',
     'left',
+    'right',
     'right',
   ]);
 
@@ -217,7 +221,7 @@ function formatInspect(analysis, options = {}) {
     lines.push(bullet(`Compactions: ${analysis.compactions}`));
   }
   const sub = analysis.subagents || {};
-  if (sub.started || sub.stopped) {
+  if (sub.started || sub.stopped || (sub.children || []).length) {
     const types = (sub.types || []).length ? ` (${sub.types.join(', ')})` : '';
     lines.push(
       bullet(
@@ -225,6 +229,25 @@ function formatInspect(analysis, options = {}) {
           (sub.unmeasured ? `; ${sub.unmeasured} without token counts from Cursor` : '')
       )
     );
+    lines.push(
+      bullet(
+        `Tool calls: ${sub.parent_tool_calls || 0} parent · ${sub.subagent_tool_calls || 0} subagent`
+      )
+    );
+    const children = sub.children || [];
+    if (children.length) {
+      lines.push(h3('Subagents'));
+      const childRows = children.map((child) => [
+        shortId(child.id),
+        child.type || '-',
+        String(child.tool_calls || 0),
+        child.duration_ms != null ? formatMs(child.duration_ms) : '-',
+        child.status || (child.stopped ? 'stopped' : child.started ? 'started' : '-'),
+        truncate(child.task || '-', 48),
+      ]);
+      const childHeaders = ['Id', 'Type', 'Tools', 'Duration', 'Status', 'Task'];
+      lines.push(options.md ? mdTable(childHeaders, childRows) : terminalTable(childHeaders, childRows));
+    }
   }
 
   const toolRows = Object.entries(analysis.tools || {}).map(([k, v]) => [k, String(v)]);
@@ -311,6 +334,11 @@ function formatCompare(comparison, options = {}) {
     formatComparePct(r),
   ]);
 
+  const composition = [
+    formatCompareComposition('A', comparison.session_a, comparison.subagents_a),
+    formatCompareComposition('B', comparison.session_b, comparison.subagents_b),
+  ].filter(Boolean);
+
   if (options.md) {
     return [
       `## Compare \`${shortId(comparison.session_a)}\` vs \`${shortId(comparison.session_b)}\``,
@@ -319,6 +347,7 @@ function formatCompare(comparison, options = {}) {
       `B models: ${(comparison.models_b || []).join(', ') || '-'}`,
       comparison.task_id ? `Task: ${comparison.task_id}` : null,
       comparison.require_success ? 'Success gate: both sessions passed' : null,
+      ...composition,
       '',
       mdTable(headers, rows),
     ].filter((line) => line != null).join('\n');
@@ -330,9 +359,23 @@ function formatCompare(comparison, options = {}) {
     `B models: ${(comparison.models_b || []).join(', ') || '-'}`,
     comparison.task_id ? `Task: ${comparison.task_id}` : null,
     comparison.require_success ? 'Success gate: both sessions passed' : null,
+    ...composition,
     '',
     terminalTable(headers, rows, ['left', 'right', 'right', 'right', 'right']),
   ].filter((line) => line != null).join('\n');
+}
+
+function formatCompareComposition(side, sessionId, subagents) {
+  const sub = subagents || {};
+  const started = Number(sub.started) || 0;
+  const children = sub.children || [];
+  if (!started && !children.length && !(sub.subagent_tool_calls > 0)) return null;
+  const types = (sub.types || []).length ? ` (${sub.types.join(', ')})` : '';
+  return (
+    `${side} ${shortId(sessionId)}: ${started || children.length} subagent` +
+    `${(started || children.length) === 1 ? '' : 's'}${types}` +
+    ` · ${sub.parent_tool_calls || 0} parent tools · ${sub.subagent_tool_calls || 0} subagent tools`
+  );
 }
 
 function formatAdvise(advice, options = {}) {
@@ -385,6 +428,15 @@ function formatTs(ts) {
   } catch {
     return String(ts);
   }
+}
+
+function formatMs(ms) {
+  const n = Number(ms) || 0;
+  if (n < 1000) return `${n}ms`;
+  const sec = Math.round(n / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  return `${min}m ${sec % 60}s`;
 }
 
 function truncate(s, n) {

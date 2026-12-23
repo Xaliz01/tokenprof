@@ -1,7 +1,7 @@
 'use strict';
 
 const { resolveWorkspaceRoot } = require('../lib/workspace');
-const { readEvents, groupSessions, findSession } = require('../lib/storage');
+const { loadSessions, findSession } = require('../lib/storage');
 const { analyzeSession } = require('../lib/analyze');
 const { setAnnotation } = require('../lib/annotations');
 const {
@@ -44,7 +44,7 @@ async function benchCommand(args) {
     if (!task) throw new Error(`Unknown bench task: ${taskId}`);
     if (!task.check) throw new Error(`Bench task ${taskId} has no check command`);
 
-    const session = findSession(groupSessions(readEvents(workspaceRoot)), sessionArg);
+    const session = findSession(loadSessions(workspaceRoot), sessionArg);
     if (!session) throw new Error(`Session not found: ${sessionArg}`);
     const analysis = analyzeSession(session, { workspaceRoot });
     const check = runCheck(task.check, workspaceRoot);

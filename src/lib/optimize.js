@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { resolveWorkspaceRoot, toRepoRelativePath } = require('./workspace');
-const { readEvents, groupSessions, recentSessions, findSession } = require('./storage');
+const { readEvents, groupLinkedSessions, recentSessions, findSession } = require('./storage');
 const { analyzeSession, adviseFromSessions, mergeImpacts, NO_WASTE_TITLE } = require('./analyze');
 const { createRedactor } = require('./redact');
 const { formatCost } = require('./pricing');
@@ -619,7 +619,7 @@ function buildOptimizeData(options = {}) {
   const events = options.file
     ? readEventsFromFile(sessionsFile)
     : readEvents(workspaceRoot);
-  const allSessions = groupSessions(events);
+  const allSessions = groupLinkedSessions(events, workspaceRoot);
 
   const sessionArg = options.session || options.sessionId || null;
   let sessions;

@@ -3,6 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { tokenprofDir, sessionsPath } = require('./workspace');
+const {
+  buildLinkMap,
+  foldEventsOntoParents,
+  attachOrphanSubagentSessions,
+} = require('./subagents');
 
 function ensureTokenprofDir(workspaceRoot) {
   const dir = tokenprofDir(workspaceRoot);
@@ -95,6 +100,35 @@ function groupSessions(events) {
   return sessions;
 }
 
+/**
+ * Fold subagent conversations onto the parent session that launched them,
+ * then group. Child ids stay on each event as source_conversation_id.
+ */
+function groupLinkedSessions(events, workspaceRoot) {
+  const map = buildLinkMap(workspaceRoot, events);
+  const folded = foldEventsOntoParents(events, map);
+  const attached = attachOrphanSubagentSessions(folded, groupSessions);
+  return groupSessions(attached);
+}
+
+function loadSessions(workspaceRoot) {
+  return groupLinkedSessions(readEvents(workspaceRoot), workspaceRoot);
+}
+
+function sessionOwnsId(session, needle) {
+  if (!session || !needle) return false;
+  if (String(session.session_id || '').toLowerCase() === needle) return true;
+  for (const event of session.events || []) {
+    const ids = [
+      event.source_conversation_id,
+      event.child_conversation_id,
+      event.subagent_id,
+    ];
+    if (ids.some((id) => id && String(id).toLowerCase() === needle)) return true;
+  }
+  return false;
+}
+
 function findSession(sessions, idOrPrefix) {
   if (!idOrPrefix) {
     return sessions.length ? sessions[sessions.length - 1] : null;
@@ -103,6 +137,9 @@ function findSession(sessions, idOrPrefix) {
   const needle = String(idOrPrefix).toLowerCase();
   const exact = sessions.find((s) => s.session_id.toLowerCase() === needle);
   if (exact) return exact;
+
+  const owned = sessions.filter((s) => sessionOwnsId(s, needle));
+  if (owned.length === 1) return owned[0];
 
   const matches = sessions.filter((s) =>
     s.session_id.toLowerCase().startsWith(needle)
@@ -132,6 +169,8 @@ module.exports = {
   writeEvents,
   readEvents,
   groupSessions,
+  groupLinkedSessions,
+  loadSessions,
   findSession,
   recentSessions,
   sessionsPath,

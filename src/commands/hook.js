@@ -54,9 +54,17 @@ async function hookCommand(argv) {
     const events = Array.isArray(normalized) ? normalized : [normalized];
     for (const event of events) {
       const originalSessionId = event.session_id;
+      const childConversation =
+        payload.conversation_id ||
+        payload.conversationId ||
+        payload.session_id ||
+        payload.sessionId ||
+        originalSessionId;
       const linked = resolveLinkedSessionId(workspaceRoot, payload, event.session_id);
       if (linked) event.session_id = linked;
-      if (originalSessionId && linked && originalSessionId !== linked) {
+      if (childConversation && linked && String(childConversation) !== String(linked)) {
+        event.source_conversation_id = String(childConversation);
+      } else if (originalSessionId && linked && originalSessionId !== linked) {
         event.source_conversation_id = originalSessionId;
       }
       if ((event.type === 'stop' || event.type === 'subagent_stop') && event.metrics) {

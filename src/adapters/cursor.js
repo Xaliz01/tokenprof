@@ -75,13 +75,25 @@ function withGeneration(event, meta) {
 }
 
 function pickSessionId(payload) {
-  return (
-    payload.parent_conversation_id ||
-    payload.parentConversationId ||
+  const conversation =
     payload.conversation_id ||
     payload.conversationId ||
     payload.session_id ||
     payload.sessionId ||
+    null;
+  const parent =
+    payload.parent_conversation_id ||
+    payload.parentConversationId ||
+    payload.parent_agent_id ||
+    payload.parentAgentId ||
+    null;
+  // Prefer the parent only when this hook is running inside a child conversation.
+  if (parent && conversation && String(parent) !== String(conversation)) {
+    return parent;
+  }
+  return (
+    conversation ||
+    parent ||
     payload.composerId ||
     payload.composer_id ||
     payload.generation_id ||
@@ -101,8 +113,25 @@ function withSubagent(event, payload) {
     event.subagent_type = String(payload.subagent_type || payload.subagentType);
   }
   const parent =
-    payload.parent_conversation_id || payload.parentConversationId || null;
+    payload.parent_conversation_id ||
+    payload.parentConversationId ||
+    payload.parent_agent_id ||
+    payload.parentAgentId ||
+    null;
   if (parent) event.parent_conversation_id = String(parent);
+  if (payload.parent_agent_id || payload.parentAgentId) {
+    event.parent_agent_id = String(payload.parent_agent_id || payload.parentAgentId);
+  }
+  if (payload.parent_tool_call_id || payload.parentToolCallId) {
+    event.parent_tool_call_id = String(payload.parent_tool_call_id || payload.parentToolCallId);
+  }
+  const child =
+    payload.child_conversation_id ||
+    payload.childConversationId ||
+    null;
+  if (child) event.child_conversation_id = String(child);
+  const transcript = payload.transcript_path || payload.transcriptPath || null;
+  if (transcript) event.transcript_path = String(transcript);
   return event;
 }
 
@@ -212,7 +241,33 @@ function normalizeToolUse(payload, meta) {
   const resultChars = pickResultChars(payload);
   if (resultChars != null) event.content_chars = resultChars;
 
+  const childFromTask = childIdFromTaskPayload(payload, tool);
+  if (childFromTask) event.child_conversation_id = childFromTask;
+
   return withSubagent(withGeneration(event, meta), payload);
+}
+
+function childIdFromTaskPayload(payload, tool) {
+  if (String(tool || '').toLowerCase() !== 'task') return null;
+  const raw = payload.tool_output || payload.toolOutput || payload.result;
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const id =
+    parsed.agentId ||
+    parsed.agent_id ||
+    parsed.conversation_id ||
+    parsed.conversationId ||
+    parsed.child_conversation_id ||
+    parsed.childConversationId ||
+    null;
+  return id ? String(id) : null;
 }
 
 function decodedOutputChars(value) {
@@ -393,6 +448,7 @@ function normalizeSubagent(payload, meta, eventName) {
     tool_call_count: payload.tool_call_count ?? payload.toolCallCount ?? null,
     task: payload.task || payload.description || null,
   };
+  if (payload.description) event.description = String(payload.description);
   if (metrics) event.metrics = metrics;
   return withSubagent(withGeneration(event, meta), payload);
 }

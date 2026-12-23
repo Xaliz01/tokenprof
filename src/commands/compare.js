@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { resolveWorkspaceRoot, toRepoRelativePath } = require('../lib/workspace');
-const { readEvents, groupSessions, findSession } = require('../lib/storage');
+const { loadSessions, findSession } = require('../lib/storage');
 const { analyzeSession, compareSessions } = require('../lib/analyze');
 const { formatCompare } = require('../lib/format');
 const { createRedactor } = require('../lib/redact');
@@ -19,7 +19,7 @@ async function compareCommand(args) {
   }
 
   const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
-  const sessions = groupSessions(readEvents(workspaceRoot));
+  const sessions = loadSessions(workspaceRoot);
   const sessionA = findSession(sessions, aId);
   const sessionB = findSession(sessions, bId);
 
