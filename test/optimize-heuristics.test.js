@@ -304,7 +304,7 @@ describe('prompt ranking and credible tokens per turn', () => {
       assert.ok(result.advice.bottlenecks[0].impact);
       assert.match(result.prompt, /Shorten or scope the existing/);
       assert.match(result.prompt, /Do \*\*not\*\* add another always-on rule/);
-      assert.doesNotMatch(result.prompt, /Exploration before first Write/);
+      assert.match(result.prompt, /Exploration before first Write/);
     } finally {
       rmTemp(dir);
     }
@@ -431,6 +431,186 @@ describe('canonical project commands', () => {
       assert.doesNotMatch(result.prompt, /test:watch/);
       assert.doesNotMatch(result.prompt, /lint:eslint:fix/);
       assert.ok(result.prompt.length < 12_000, 'canonical brief should stay compact');
+    } finally {
+      rmTemp(dir);
+    }
+  });
+});
+
+describe('shell hook pairs and prompt attribution', () => {
+  it('counts a Cursor postToolUse/afterShellExecution pair as one shell run', () => {
+    const dir = makeTempWorkspace('tokenprof-shell-pair-');
+    try {
+      const sessionId = 'sess-shell-pair-66666666';
+      const command =
+        'unset GITHUB_TOKEN\ngh pr view 107 --json number,title,state\necho claim\ngit show origin/feat/example:src/app.ts';
+      writeSessions(dir, [
+        {
+          adapter: 'cursor',
+          event: 'postToolUse',
+          type: 'tool',
+          session_id: sessionId,
+          ts: '2026-03-07T10:00:01.000Z',
+          model: 'grok-4',
+          tool: 'Shell',
+          command,
+          content_chars: 9000,
+        },
+        {
+          adapter: 'cursor',
+          event: 'afterShellExecution',
+          type: 'shell',
+          session_id: sessionId,
+          ts: '2026-03-07T10:00:01.200Z',
+          model: 'grok-4',
+          tool: 'Shell',
+          command,
+          exit_code: 0,
+          stdout_chars: 9049,
+          stderr_chars: 0,
+        },
+        {
+          adapter: 'cursor',
+          event: 'stop',
+          type: 'stop',
+          session_id: sessionId,
+          ts: '2026-03-07T10:01:00.000Z',
+          model: 'grok-4',
+          models: ['grok-4'],
+          metrics: {
+            input_tokens: 12000,
+            output_tokens: 400,
+            cache_read_input_tokens: 8000,
+            cache_creation_input_tokens: 0,
+          },
+        },
+      ]);
+      const session = groupSessions(readEvents(dir))[0];
+      const analysis = analyzeSession(session, { workspaceRoot: dir });
+      assert.equal(analysis.total_tool_calls, 1);
+      assert.equal(analysis.tools.Shell, 1);
+      assert.equal(analysis.verbose_shell[0].run_count, 1);
+      assert.equal(analysis.verbose_shell[0].max_output_chars, 9049);
+
+      const result = buildOptimizeData({ cwd: dir, root: dir, session: sessionId });
+      assert.match(result.prompt, /1 run\(s\), max output 9049 chars/);
+      assert.doesNotMatch(result.prompt, /2 run\(s\), max output 9049 chars/);
+      assert.ok(
+        result.project_conventions.observed_commands.every((item) => item.command.length <= 180)
+      );
+    } finally {
+      rmTemp(dir);
+    }
+  });
+
+  it('does not blame small passing Cursor rules for a long-session prompt', () => {
+    const dir = makeTempWorkspace('tokenprof-small-rules-');
+    try {
+      fs.mkdirSync(path.join(dir, '.cursor', 'rules'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.cursor', 'rules', '00-context.mdc'),
+        '---\nalwaysApply: true\n---\nKeep subscription PRs small and scoped.\n'
+      );
+      fs.writeFileSync(
+        path.join(dir, '.cursor', 'rules', '10-hex.mdc'),
+        '---\nalwaysApply: false\nglobs: src/**\n---\nDomain code does not import adapters.\n'
+      );
+      writeSessions(
+        dir,
+        healthySessionEvents('sess-healthy-33333333', {
+          input_tokens: 302000,
+          output_tokens: 3300,
+          cache_read_input_tokens: 252000,
+          cache_creation_input_tokens: 0,
+        })
+      );
+      const result = buildOptimizeData({ cwd: dir, root: dir });
+      assert.match(result.advice.bottlenecks[0].title, /prompt volume per turn/i);
+      assert.match(result.prompt, /alwaysApply: true/);
+      assert.match(result.prompt, /alwaysApply: false, globs: src\/\*\*/);
+      assert.match(result.prompt, /Existing Cursor rules total: \*\*2\*\* files/);
+      assert.match(result.prompt, /Local Cursor rules total/);
+      assert.match(result.prompt, /conversation history and tool output/);
+      assert.match(result.prompt, /driven mainly by session length/);
+      assert.match(result.prompt, /Split long tasks or start a new chat/);
+      assert.doesNotMatch(result.prompt, /Shorten or scope the existing `.cursor\/rules` files first/);
+      assert.doesNotMatch(result.prompt, /existing Cursor rules named above/);
+      assert.match(result.prompt, /Exploration before first Write/);
+    } finally {
+      rmTemp(dir);
+    }
+  });
+
+  it('aggregates re-read impact and labels hottest files by count vs impact', () => {
+    const dir = makeTempWorkspace('tokenprof-reread-aggregate-');
+    try {
+      const sessionId = 'sess-reread-77777777';
+      const events = [];
+      for (let i = 0; i < 9; i += 1) {
+        events.push({
+          adapter: 'cursor',
+          event: 'postToolUse',
+          type: 'tool',
+          session_id: sessionId,
+          ts: `2026-03-08T10:00:${String(i).padStart(2, '0')}.000Z`,
+          model: 'grok-4',
+          tool: 'Read',
+          path: 'src/small-hot.ts',
+          content_chars: 400,
+        });
+      }
+      for (let i = 0; i < 5; i += 1) {
+        events.push({
+          adapter: 'cursor',
+          event: 'postToolUse',
+          type: 'tool',
+          session_id: sessionId,
+          ts: `2026-03-08T10:01:${String(i).padStart(2, '0')}.000Z`,
+          model: 'grok-4',
+          tool: 'Read',
+          path: 'src/large-hot.ts',
+          content_chars: 20000,
+        });
+      }
+      events.push({
+        adapter: 'cursor',
+        event: 'postToolUse',
+        type: 'tool',
+        session_id: sessionId,
+        ts: '2026-03-08T10:02:00.000Z',
+        model: 'grok-4',
+        tool: 'Write',
+        path: 'src/large-hot.ts',
+        content_chars: 80,
+      });
+      events.push({
+        adapter: 'cursor',
+        event: 'stop',
+        type: 'stop',
+        session_id: sessionId,
+        ts: '2026-03-08T10:03:00.000Z',
+        model: 'grok-4',
+        models: ['grok-4'],
+        metrics: {
+          input_tokens: 40000,
+          output_tokens: 800,
+          cache_read_input_tokens: 10000,
+          cache_creation_input_tokens: 0,
+        },
+      });
+      writeSessions(dir, events);
+      const session = groupSessions(readEvents(dir))[0];
+      const analysis = analyzeSession(session, { workspaceRoot: dir });
+      const advice = adviseFromSessions([analysis]);
+      const reread = advice.bottlenecks.find((item) => /re-read/i.test(item.title));
+      assert.ok(reread);
+      assert.match(reread.evidence, /highest estimated re-read impact/);
+      assert.match(reread.evidence, /2 hot file\(s\) detected/);
+      assert.match(reread.evidence, /Hottest by read count: "src\/small-hot.ts" ×9/);
+
+      const prompt = buildOptimizePrompt([analysis], { repo: 'demo' });
+      assert.match(prompt, /Hottest re-read by count: `src\/small-hot.ts` × \*\*9\*\*/);
+      assert.match(prompt, /Highest-impact re-read: `src\/large-hot.ts`/);
     } finally {
       rmTemp(dir);
     }

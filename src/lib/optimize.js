@@ -12,12 +12,13 @@ const {
   shortId,
   formatImpactCell,
 } = require('./format');
-const { formatImpactSuffix, impactSortKey } = require('./waste-impact');
+const { formatImpactSuffix, impactSortKey, estimatePromptVolumeImpact } = require('./waste-impact');
 const { readEventsFromFile, resolveSessionsFile } = require('./ui-data');
 const {
   discoverProjectConventions,
   formatProjectConventions,
   redactProjectConventions,
+  summarizeAlwaysOnRules,
 } = require('./project-conventions');
 const { readBenchConfig } = require('./bench');
 const { collectExistingRuleChecks } = require('./rule-check');
@@ -27,6 +28,7 @@ const AGENT_INSTRUCTIONS = [
   'Follow the **Required action** section. It overrides the generic rule-writing advice.',
   'If the Top waste drivers section says no actionable waste was detected and no existing Cursor rule fails the quality bar, conclude that **no new rule is needed**. Do not add permanent context to a healthy session.',
   'If the Required action is to shorten or scope existing `.cursor/rules` files, do that first. Do not add another always-on rule.',
+  'If the Required action says prompt volume comes from session length, split tasks and quiet early shell dumps. Do not shrink already-small rules as if they caused the full prompt cost.',
   'Otherwise propose a **short, targeted** coding-agent rule or a small workflow note that addresses the **top waste driver** without bloating context.',
   'Prefer a concise `.cursor/rules/<name>.mdc` file, or a small addition to `AGENTS.md` / workflow notes — not a long style guide.',
   '',
@@ -55,7 +57,72 @@ function driverKind(title) {
   return 'other';
 }
 
-function requiredActionLines(drivers, failedRuleChecks) {
+const MATERIAL_RULE_SHARE = 0.1;
+
+function alwaysOnSummary(conventions) {
+  return conventions?.always_on_rules || summarizeAlwaysOnRules(conventions?.existing_agent_files);
+}
+
+function promptAttribution(analyses, metrics, conventions) {
+  const alwaysOn = alwaysOnSummary(conventions);
+  const avg = Number(metrics?.avg_input_tokens_per_turn) || 0;
+  const turns = Number(metrics?.prompt_turns) || Number(metrics?.total_llm_turns) || 0;
+  const ruleTokens = Number(alwaysOn.tokens) || 0;
+  const share = avg > 0 ? ruleTokens / avg : 0;
+  const model =
+    (analyses || []).map((analysis) => analysis.models && analysis.models[0]).find(Boolean) ||
+    (analyses || [])[0]?.metrics?.model ||
+    null;
+  const ruleImpact =
+    ruleTokens > 0 && turns > 0
+      ? estimatePromptVolumeImpact({
+          tokensPerTurn: ruleTokens,
+          turns,
+          floorTokens: 0,
+          model,
+        })
+      : null;
+  return {
+    always_on: alwaysOn,
+    rule_tokens: ruleTokens,
+    share,
+    turns,
+    rule_impact: ruleImpact,
+    material: share >= MATERIAL_RULE_SHARE,
+  };
+}
+
+function refinePromptDriver(advice, attribution, metrics) {
+  const bottlenecks = (advice?.bottlenecks || []).map((driver) => ({ ...driver }));
+  const driver = bottlenecks.find((item) => driverKind(item.title) === 'prompt');
+  if (!driver) return { ...advice, bottlenecks };
+  if (/conversation history and tool output accumulated/.test(driver.evidence || '')) {
+    return { ...advice, bottlenecks };
+  }
+
+  const sharePct = Math.round((attribution.share || 0) * 1000) / 10;
+  const parts = [driver.evidence];
+  if (attribution.always_on.files) {
+    const impactBit = attribution.rule_impact
+      ? `, ${formatImpactCell(attribution.rule_impact)} across ${attribution.turns} turn(s)`
+      : '';
+    parts.push(
+      `Local Cursor rules total ${attribution.always_on.chars} chars (~${formatCompactTokens(attribution.rule_tokens)} tokens/turn, ${sharePct}% of the average prompt${impactBit}).`
+    );
+  }
+  parts.push(
+    'Most of the remaining tokens/turn come from conversation history and tool output accumulated over the session, plus the host system prompt.'
+  );
+  driver.evidence = parts.join(' ');
+  driver.rule_share_pct = sharePct;
+  if (attribution.rule_impact) driver.rule_impact = attribution.rule_impact;
+  driver.experiment = attribution.material
+    ? 'Do not add another always-on rule. Scope or shorten existing `.cursor/rules` files, then compare input tokens per turn with `tokenprof compare`.'
+    : 'Do not add another always-on rule. Split long tasks or start a new chat between subtasks, and quiet early shell dumps so they are not replayed on later turns. Shorten `.cursor/rules` only if those files are a material share of tokens per turn. Compare with `tokenprof compare`.';
+  return { ...advice, bottlenecks };
+}
+
+function requiredActionLines(drivers, failedRuleChecks, attribution = {}) {
   const lines = ['## Required action'];
   const promptDriver = (drivers || []).some((driver) => driverKind(driver.title) === 'prompt');
   const failed = failedRuleChecks || [];
@@ -63,21 +130,40 @@ function requiredActionLines(drivers, failedRuleChecks) {
     lines.push('No new rule is needed. Do not add permanent context to a healthy session.');
     return lines;
   }
-  if (promptDriver || failed.length) {
+  if (failed.length) {
+    lines.push(
+      'Shorten or scope the existing `.cursor/rules` files that fail the quality bar. Do **not** add another always-on rule.'
+    );
+    lines.push(
+      'Fix every file listed under the quality bar. Check a shortened existing rule with `tokenprof optimize --check-rule <path> --existing`.'
+    );
+    return lines;
+  }
+  if (promptDriver && attribution.material) {
     lines.push(
       'Shorten or scope the existing `.cursor/rules` files first. Do **not** add another always-on rule.'
     );
-    if (failed.length) {
-      lines.push(
-        'Fix every file listed under the quality bar. Check a shortened existing rule with `tokenprof optimize --check-rule <path> --existing`.'
-      );
-    }
     const shellDriver = (drivers || []).find((driver) => driverKind(driver.title) === 'shell');
     if (shellDriver) {
       lines.push(
         'After the always-on context is smaller, a short workflow note may quiet the top shell commands. Keep that note out of a new always-on rule while prompt volume remains a driver.'
       );
     }
+    return lines;
+  }
+  if (promptDriver) {
+    const alwaysOn = attribution.always_on || { files: 0, chars: 0 };
+    lines.push(
+      'Prompt volume is driven mainly by session length and accumulated tool output. Do **not** add another always-on rule.'
+    );
+    if (alwaysOn.files) {
+      lines.push(
+        `Existing Cursor rules total ${alwaysOn.chars} chars (~${attribution.rule_tokens || 0} tokens/turn). That is not the main cause of the prompt-volume cost.`
+      );
+    }
+    lines.push(
+      'Split long tasks or start a new chat between subtasks. Quiet the top shell commands with a short workflow note, kept out of a new always-on rule.'
+    );
     return lines;
   }
   const top = drivers[0];
@@ -182,7 +268,10 @@ function formatOffenderLine(o) {
       o.max_output_kb != null
         ? `${o.max_output_kb}KB`
         : `${Math.round((o.max_output_chars || 0) / 1024)}KB`;
-    return `- **Verbose shell** \`${truncate(o.command, 72)}\` — max output ${o.max_output_chars} chars (${kb}), ${o.runs} run(s)${formatImpactSuffix(o.impact)}`;
+    const command = String(o.command || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return `- **Verbose shell** \`${truncate(command, 72)}\` — max output ${o.max_output_chars} chars (${kb}), ${o.runs} run(s)${formatImpactSuffix(o.impact)}`;
   }
   return `- **${o.type || 'signal'}** — ${o.message || ''}${formatImpactSuffix(o.impact)}`;
 }
@@ -203,6 +292,9 @@ function baselineProgress(analyses) {
   let promptPerTurnCount = 0;
   let outsideRereads = 0;
   let measuredSessions = 0;
+  let highestImpactReads = 0;
+  let highestImpactPath = null;
+  let highestImpactCost = -1;
   const rereadTotals = new Map();
 
   for (const a of list) {
@@ -228,6 +320,12 @@ function baselineProgress(analyses) {
       cur.sessions += 1;
       cur.max_reads = Math.max(cur.max_reads, reads);
       rereadTotals.set(key, cur);
+      const impactCost = impactSortKey(f.impact);
+      if (impactCost > highestImpactCost) {
+        highestImpactCost = impactCost;
+        highestImpactReads = reads;
+        highestImpactPath = key;
+      }
     }
   }
 
@@ -251,6 +349,8 @@ function baselineProgress(analyses) {
     measured_sessions: measuredSessions,
     hottest_reads_max: hottest ? hottest.max_reads : 0,
     hottest_sessions: hottest ? hottest.sessions : 0,
+    highest_impact_path: highestImpactPath,
+    highest_impact_reads: highestImpactReads,
     outside_repo_rereads: outsideRereads,
   };
 }
@@ -266,6 +366,7 @@ function summarizeMetrics(analyses) {
   let promptPerTurnSum = 0;
   let promptPerTurnCount = 0;
   let totalTurns = 0;
+  let promptTurns = 0;
   let measuredSessions = 0;
 
   for (const a of analyses || []) {
@@ -277,6 +378,7 @@ function summarizeMetrics(analyses) {
     totalOutput += a.metrics?.output_tokens || 0;
     wasteCount += Array.isArray(a.waste_signals) ? a.waste_signals.length : 0;
     totalTurns += Number(a.total_llm_turns) || 0;
+    promptTurns += Number(a.prompt_turns) || Number(a.total_llm_turns) || 0;
     if (a.measured) measuredSessions += 1;
     const perTurn = Number(a.input_tokens_per_turn) || 0;
     if (perTurn > 0) {
@@ -302,6 +404,7 @@ function summarizeMetrics(analyses) {
     cache_read_share_pct: cacheHit,
     waste_signal_count: wasteCount,
     total_llm_turns: totalTurns,
+    prompt_turns: promptTurns,
     avg_input_tokens_per_turn: promptPerTurnCount
       ? Math.round(promptPerTurnSum / promptPerTurnCount)
       : 0,
@@ -325,12 +428,13 @@ function actionableBottlenecks(advice) {
  */
 function buildOptimizePrompt(analyses, options = {}) {
   const list = Array.isArray(analyses) ? analyses : [];
-  const advice = options.advice || adviseFromSessions(list);
   const metrics = summarizeMetrics(list);
+  const conventions = options.conventions || null;
+  const attribution = promptAttribution(list, metrics, conventions);
+  const advice = refinePromptDriver(options.advice || adviseFromSessions(list), attribution, metrics);
   const offenders = collectOffenders(list);
   const sessionId = options.sessionId || null;
   const repo = options.repo ? String(options.repo) : null;
-  const conventions = options.conventions || null;
   const ruleChecks = options.ruleChecks || conventions?.existing_rule_checks || [];
   const baseline = baselineProgress(list);
   const drivers = actionableBottlenecks(advice);
@@ -451,7 +555,7 @@ function buildOptimizePrompt(analyses, options = {}) {
   }
   if (lines[lines.length - 1] !== '') lines.push('');
 
-  for (const line of requiredActionLines(drivers, failedRuleChecks)) {
+  for (const line of requiredActionLines(drivers, failedRuleChecks, attribution)) {
     lines.push(line);
   }
   lines.push('');
@@ -472,8 +576,12 @@ function buildOptimizePrompt(analyses, options = {}) {
   lines.push('## How to close the loop');
   if (!drivers.length && !failedRuleChecks.length) {
     lines.push('1. Do not add a new rule unless you are fixing an existing Cursor rule that failed the quality bar.');
-  } else if (failedRuleChecks.length || drivers.some((driver) => driverKind(driver.title) === 'prompt')) {
-    lines.push('1. Shorten or scope the existing Cursor rules named above. Do not add a new always-on rule.');
+  } else if (failedRuleChecks.length) {
+    lines.push('1. Shorten or scope the existing Cursor rules that fail the quality bar. Do not add a new always-on rule.');
+  } else if (drivers.some((driver) => driverKind(driver.title) === 'prompt') && attribution.material) {
+    lines.push('1. Shorten or scope the existing Cursor rules listed above. Do not add a new always-on rule.');
+  } else if (drivers.some((driver) => driverKind(driver.title) === 'prompt')) {
+    lines.push('1. Split long tasks or start a new chat between subtasks, and quiet the top shell commands. Do not add a new always-on rule.');
   } else {
     lines.push('1. Apply the proposed rule / workflow change for the top waste driver.');
   }
@@ -498,31 +606,35 @@ function buildOptimizePrompt(analyses, options = {}) {
   if (watchKinds.has('shell') || !drivers.length) {
     lines.push(`   - Largest shell output: **${baseline.largest_shell_output}** chars`);
   }
-  if (watchKinds.has('reread')) {
+  if (watchKinds.has('reread') || !drivers.length) {
     if (baseline.hottest_path && baseline.hottest_reads >= 2) {
       const sessionBit =
         baseline.hottest_sessions > 1
           ? ` across ${baseline.hottest_sessions} session(s)`
           : '';
       lines.push(
-        `   - Hottest re-read: \`${baseline.hottest_path}\` × **${baseline.hottest_reads}**${sessionBit}`
+        `   - Hottest re-read by count: \`${baseline.hottest_path}\` × **${baseline.hottest_reads}**${sessionBit}`
       );
+      if (
+        baseline.highest_impact_path &&
+        baseline.highest_impact_path !== baseline.hottest_path
+      ) {
+        lines.push(
+          `   - Highest-impact re-read: \`${baseline.highest_impact_path}\` × **${baseline.highest_impact_reads}**`
+        );
+      }
     } else {
       lines.push('   - Hottest re-read: none (a single read is not a re-read)');
     }
-  } else if (!drivers.length) {
-    lines.push('   - Hottest re-read: none (a single read is not a re-read)');
   }
   if (baseline.outside_repo_rereads) {
     lines.push(
       `   - Ignored ${baseline.outside_repo_rereads} re-read path(s) outside this repository`
     );
   }
-  if (watchKinds.has('exploration')) {
-    lines.push(
-      `   - Exploration before first Write: **${baseline.avg_exploration_before_write}** Read/Grep calls`
-    );
-  }
+  lines.push(
+    `   - Exploration before first Write: **${baseline.avg_exploration_before_write}** Read/Grep calls`
+  );
   if (watchKinds.has('prompt') && baseline.avg_input_tokens_per_turn) {
     lines.push(
       `   - Avg input tokens per LLM turn: **${formatCompactTokens(baseline.avg_input_tokens_per_turn)}**`
@@ -539,11 +651,12 @@ function buildOptimizePrompt(analyses, options = {}) {
  */
 function buildOptimizeResult(analyses, options = {}) {
   const list = Array.isArray(analyses) ? analyses : [];
-  const advice = options.advice || adviseFromSessions(list);
   const metrics = summarizeMetrics(list);
+  const conventions = options.conventions || null;
+  const attribution = promptAttribution(list, metrics, conventions);
+  const advice = refinePromptDriver(options.advice || adviseFromSessions(list), attribution, metrics);
   const offenders = collectOffenders(list);
   const sessionId = options.sessionId || null;
-  const conventions = options.conventions || null;
   const ruleChecks = options.ruleChecks || conventions?.existing_rule_checks || [];
   const prompt = buildOptimizePrompt(list, {
     ...options,

@@ -2,6 +2,10 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { collapsePairedShellEvents } = require('./shell-events');
+const { charsToTokens } = require('./waste-impact');
+
+const OBSERVED_COMMAND_CHARS = 180;
 
 const SCRIPT_KINDS = [
   { kind: 'test', re: /\b(test|jest|vitest|mocha|node --test|pytest)\b/i },
@@ -81,6 +85,9 @@ function canonicalCommands(commands) {
       .filter((cmd) => cmd.kind === kind && !isAuxiliaryScript(cmd.name))
       .sort((a, b) => commandPreference(a) - commandPreference(b) || a.name.localeCompare(b.name));
     if (ofKind[0]) picked.push(ofKind[0]);
+    if (kind === 'lint') {
+      for (const extra of ofKind.slice(1)) picked.push(extra);
+    }
   }
   return picked;
 }
@@ -193,6 +200,36 @@ function collectOtherCommands(root) {
   return commands;
 }
 
+function parseRuleScope(text) {
+  const match = String(text || '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) return { always_apply: null, globs: null };
+  const frontmatter = match[1];
+  let alwaysApply = null;
+  const always = frontmatter.match(/^alwaysApply:\s*(true|false)\s*$/m);
+  if (always) alwaysApply = always[1] === 'true';
+
+  let globs = null;
+  const inline = frontmatter.match(/^globs:\s*(.+)$/m);
+  if (inline && inline[1].trim() && inline[1].trim() !== '|' && inline[1].trim() !== '>') {
+    globs = inline[1].trim().replace(/^['"]|['"]$/g, '');
+  } else if (/^globs:\s*$/m.test(frontmatter)) {
+    const items = [];
+    let inGlobs = false;
+    for (const line of frontmatter.split(/\r?\n/)) {
+      if (/^globs:\s*$/.test(line)) {
+        inGlobs = true;
+        continue;
+      }
+      if (!inGlobs) continue;
+      const item = line.match(/^\s*-\s*(.+)$/);
+      if (item) items.push(item[1].trim().replace(/^['"]|['"]$/g, ''));
+      else if (/^\S/.test(line)) break;
+    }
+    if (items.length) globs = items.join(', ');
+  }
+  return { always_apply: alwaysApply, globs };
+}
+
 function excerptAgentFile(text) {
   const body = String(text || '')
     .replace(/^---[\s\S]*?---\s*/, '')
@@ -220,10 +257,13 @@ function listExistingAgentFiles(root) {
         if (name.endsWith('.mdc') || name.endsWith('.md')) {
           const rel = `.cursor/rules/${name}`;
           const text = readText(root, rel) || '';
+          const scope = parseRuleScope(text);
           found.push({
             path: rel,
             chars: text.length,
             excerpt: '',
+            always_apply: scope.always_apply,
+            globs: scope.globs,
           });
         }
       }
@@ -232,6 +272,28 @@ function listExistingAgentFiles(root) {
     // Ignore unreadable rule directories.
   }
   return found;
+}
+
+function summarizeAlwaysOnRules(files) {
+  const rules = (files || []).filter((file) => {
+    const filePath = typeof file === 'string' ? file : file?.path;
+    return typeof filePath === 'string' && filePath.startsWith('.cursor/rules/');
+  });
+  const chars = rules.reduce((sum, file) => sum + (typeof file === 'string' ? 0 : Number(file.chars) || 0), 0);
+  return {
+    files: rules.length,
+    chars,
+    tokens: charsToTokens(chars),
+    always_apply_files: rules.filter((file) => file && file.always_apply === true).length,
+  };
+}
+
+function truncateObservedCommand(command, limit = OBSERVED_COMMAND_CHARS) {
+  const oneLine = String(command || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (oneLine.length <= limit) return oneLine;
+  return `${oneLine.slice(0, limit - 1)}…`;
 }
 
 function classifyObservedCommand(command) {
@@ -268,7 +330,7 @@ function shellOutputChars(event) {
 function collectObservedCommands(sessions) {
   const byCommand = new Map();
   for (const session of sessions || []) {
-    for (const event of session.events || []) {
+    for (const event of collapsePairedShellEvents(session.events || [])) {
       const command = event.command || event.cmd || null;
       if (!command) continue;
       const key = String(command).trim();
@@ -362,13 +424,15 @@ function discoverProjectConventions(workspaceRoot, options = {}) {
 
   const observed = collectObservedCommands(options.sessions || []);
   const benchTasks = Array.isArray(options.benchTasks) ? options.benchTasks : [];
+  const existingAgentFiles = listExistingAgentFiles(root);
 
   return {
     package_manager: packageManager,
     commands: canonicalCommands(commands),
     observed_commands: observed,
     quiet_hints: [...quietHints(commands), ...observedHints(observed)],
-    existing_agent_files: listExistingAgentFiles(root),
+    existing_agent_files: existingAgentFiles,
+    always_on_rules: summarizeAlwaysOnRules(existingAgentFiles),
     bench_tasks: benchTasks,
   };
 }
@@ -406,7 +470,7 @@ function formatProjectConventions(conventions) {
     lines.push('- Observed session commands:');
     for (const item of conventions.observed_commands) {
       lines.push(
-        `  - ${item.kind}: \`${item.command}\` — ${item.runs} run(s), max output ${item.max_output_chars} chars`
+        `  - ${item.kind}: \`${truncateObservedCommand(item.command)}\` — ${item.runs} run(s), max output ${item.max_output_chars} chars`
       );
     }
   }
@@ -417,8 +481,20 @@ function formatProjectConventions(conventions) {
       const filePath = typeof file === 'string' ? file : file.path;
       const chars = typeof file === 'string' ? 0 : Number(file.chars) || 0;
       const excerpt = typeof file === 'string' ? '' : file.excerpt;
-      const size = chars ? ` (${chars} chars)` : '';
-      lines.push(`  - \`${filePath}\`${size}${excerpt ? `: ${excerpt}` : ''}`);
+      const size = chars ? `${chars} chars` : '';
+      const always =
+        file && typeof file === 'object' && file.always_apply != null
+          ? `alwaysApply: ${file.always_apply}`
+          : '';
+      const globs = file && typeof file === 'object' && file.globs ? `globs: ${file.globs}` : '';
+      const meta = [size, always, globs].filter(Boolean).join(', ');
+      lines.push(`  - \`${filePath}\`${meta ? ` (${meta})` : ''}${excerpt ? `: ${excerpt}` : ''}`);
+    }
+    const alwaysOn = conventions.always_on_rules || summarizeAlwaysOnRules(conventions.existing_agent_files);
+    if (alwaysOn.files) {
+      lines.push(
+        `- Existing Cursor rules total: **${alwaysOn.files}** files, **${alwaysOn.chars}** chars (~${alwaysOn.tokens} tokens/turn if loaded in full).`
+      );
     }
   } else {
     lines.push('- Existing agent files: none discovered.');
@@ -458,7 +534,10 @@ function redactProjectConventions(conventions, redactor) {
       path: `agent-file-${i + 1}`,
       chars: typeof file === 'string' ? 0 : Number(file.chars) || 0,
       excerpt: '[redacted]',
+      always_apply: typeof file === 'object' ? file.always_apply : null,
+      globs: typeof file === 'object' && file.globs ? '[redacted]' : null,
     })),
+    always_on_rules: conventions.always_on_rules || summarizeAlwaysOnRules(conventions.existing_agent_files),
     bench_tasks: (conventions.bench_tasks || []).map((_, i) => `task-${i + 1}`),
   };
 }
@@ -470,4 +549,7 @@ module.exports = {
   collectObservedCommands,
   excerptAgentFile,
   canonicalCommands,
+  parseRuleScope,
+  summarizeAlwaysOnRules,
+  truncateObservedCommand,
 };
