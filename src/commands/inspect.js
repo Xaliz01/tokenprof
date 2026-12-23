@@ -34,6 +34,7 @@ async function inspectCommand(args) {
     }
     for (const f of analysis.hottest_files) redactor.redactPath(f.path);
     for (const sh of analysis.verbose_shell) redactor.redactShell(sh.command);
+    seedActorRedaction(redactor, analysis.subagents);
     analysis = redactor.redactObject(analysis);
     if (analysis.subagents && Array.isArray(analysis.subagents.children)) {
       analysis.subagents.children = analysis.subagents.children.map((child) => ({
@@ -49,6 +50,20 @@ async function inspectCommand(args) {
     writeCommandOutput(target.outPath, out, 'inspect');
   } else {
     process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
+  }
+}
+
+function seedActorRedaction(redactor, subagents) {
+  const actors = [];
+  if (subagents && subagents.parent) actors.push(subagents.parent);
+  for (const child of (subagents && subagents.children) || []) actors.push(child);
+  for (const actor of actors) {
+    for (const file of actor.hottest_files || []) {
+      if (file.path) redactor.redactPath(file.path);
+    }
+    for (const shell of actor.verbose_shell || []) {
+      if (shell.command) redactor.redactShell(shell.command);
+    }
   }
 }
 

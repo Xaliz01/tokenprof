@@ -716,6 +716,17 @@ function seedOptimizeRedactor(redactor, sessions, analyses, workspaceRoot) {
     for (const sh of a.verbose_shell || []) {
       if (sh.command) redactor.redactShell(sh.command);
     }
+    const actors = [];
+    if (a.subagents && a.subagents.parent) actors.push(a.subagents.parent);
+    for (const child of (a.subagents && a.subagents.children) || []) actors.push(child);
+    for (const actor of actors) {
+      for (const f of actor.hottest_files || []) {
+        if (f.path) redactor.redactPath(f.path);
+      }
+      for (const sh of actor.verbose_shell || []) {
+        if (sh.command) redactor.redactShell(sh.command);
+      }
+    }
   }
 }
 
