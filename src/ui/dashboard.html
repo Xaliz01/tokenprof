@@ -1532,7 +1532,7 @@
       return '<div class="rule-check ' + (check.ok ? 'pass' : 'fail') + '">' +
         '<div><strong>' + escapeHtml(check.ok ? 'PASS' : 'FAIL') + '</strong> · <span class="mono">' +
         escapeHtml(check.path || '') + '</span> · ' + escapeHtml(String(check.chars || 0)) + ' chars</div>' +
-        (issues ? '<ul class="verdict-reasons">' + issues + '</ul>' : '<div class="verdict-detail">Matches the optimize quality bar.</div>') +
+        (issues ? '<ul class="verdict-reasons">' + issues + '</ul>' : '<div class="verdict-detail">Matches the existing-rule quality bar.</div>') +
         '</div>';
     }).join('');
   }

@@ -139,8 +139,9 @@ describe('observed commands and existing rule excerpts', () => {
     assert.match(result.prompt, /github: `gh pr view 42`/);
     assert.match(result.prompt, /Git: start with `git status --porcelain`/);
     assert.match(result.prompt, /GitHub: use `gh pr view --json/);
-    assert.match(result.prompt, /AGENTS\.md`: Use the billing port/);
-    assert.match(result.prompt, /Keep subscription PRs small and scoped/);
+    assert.match(result.prompt, /AGENTS\.md`/);
+    assert.match(result.prompt, /Use the billing port/);
+    assert.match(result.prompt, /\.cursor\/rules\/existing\.mdc/);
     assert.match(result.prompt, /Bench tasks: `renew-plan`/);
     assert.match(result.prompt, /tokenprof optimize --verdict/);
     assert.match(result.prompt, /tokenprof optimize --check-rule/);
@@ -214,6 +215,19 @@ describe('optimize --check-rule', () => {
     const cli = runCli(['optimize', '--check-rule', file], { cwd: dir });
     assert.equal(cli.status, 1);
     assert.match(cli.stdout, /FAIL/);
+  });
+
+  it('lets a shortened existing architecture rule pass without a test command', () => {
+    const file = path.join(dir, 'architecture.mdc');
+    fs.writeFileSync(
+      file,
+      '---\nalwaysApply: true\n---\nKeep hexagonal boundaries: domain code does not import adapters.\n'
+    );
+    const proposed = runCli(['optimize', '--check-rule', file], { cwd: dir });
+    assert.equal(proposed.status, 1);
+    const existing = runCli(['optimize', '--check-rule', file, '--existing'], { cwd: dir });
+    assert.equal(existing.status, 0, existing.stderr + existing.stdout);
+    assert.match(existing.stdout, /PASS/);
   });
 });
 

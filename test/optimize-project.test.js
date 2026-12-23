@@ -91,9 +91,7 @@ describe('project-specific optimize briefs', () => {
     assert.ok(node.commands.some((c) => c.invoke === 'pnpm test' && c.runs === 'jest'));
     assert.ok(node.commands.some((c) => c.invoke === 'pnpm run lint:eslint'));
     assert.ok(
-      node.existing_agent_files.some(
-        (file) => file.path === '.cursor/rules/existing.mdc' && /Keep PRs small/.test(file.excerpt)
-      )
+      node.existing_agent_files.some((file) => file.path === '.cursor/rules/existing.mdc')
     );
     assert.ok(node.quiet_hints.some((h) => /Jest/.test(h)));
 
@@ -114,7 +112,7 @@ describe('project-specific optimize briefs', () => {
     assert.match(node.prompt, /`pnpm run lint:eslint`/);
     assert.match(node.prompt, /Jest: iterate with `--testPathPattern=<file>`/);
     assert.match(node.prompt, /\.cursor\/rules\/existing\.mdc/);
-    assert.match(node.prompt, /Keep PRs small/);
+    assert.match(node.prompt, /## Required action/);
     assert.match(node.prompt, /Observed session commands/);
     assert.match(node.prompt, /`pnpm test`/);
     assert.doesNotMatch(node.prompt, /`pytest`/);

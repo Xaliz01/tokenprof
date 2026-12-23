@@ -27,7 +27,7 @@ Usage:
   tokenprof bench <init|record|report> [session-id] [--task <id>] [--json]
   tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]
-  tokenprof optimize --check-rule <path>
+  tokenprof optimize --check-rule <path> [--existing]
   tokenprof optimize --verdict <before> <after> [--task <id>] [--json]
   tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
   tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
@@ -46,6 +46,7 @@ Options:
   --session <id>   optimize: target one session (id or prefix); else uses --last
   --copy           optimize: copy the prompt to the system clipboard
   --check-rule <path>  optimize: reject a generated rule that fails the quality bar
+  --existing       optimize --check-rule: length and scoping only, for a rule already in the repo
   --verdict        optimize: success-gated GAIN / NO GAIN / INVALID for two sessions
   --redact         Anonymize paths, greps, and shell commands for safe sharing
   --md             Markdown output
@@ -140,6 +141,7 @@ function parseArgs(argv, options = {}) {
     adapter: null,
     checkRule: null,
     verdict: false,
+    existing: false,
   };
 
   let i = 0;
@@ -242,6 +244,9 @@ function assignFlag(result, key, value) {
       break;
     case 'verdict':
       result.verdict = Boolean(value);
+      break;
+    case 'existing':
+      result.existing = Boolean(value);
       break;
     case 'check-rule':
       result.checkRule = value === true ? true : String(value);

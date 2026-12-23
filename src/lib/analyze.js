@@ -11,6 +11,8 @@ const {
   remainingTurnsAfter,
   estimateContextReplayImpact,
   estimateRereadImpact,
+  estimatePromptVolumeImpact,
+  FALLBACK_BATCH_FACTOR,
   buildSessionCaps,
   boundImpactsToSession,
   formatImpactSuffix,
@@ -21,6 +23,13 @@ const {
 const EXPLORATION_WASTE_MIN_CALLS = 12;
 /** Average prompt tokens per LLM turn that indicate a heavy always-on context. */
 const LARGE_PROMPT_TOKENS_PER_TURN = 40000;
+/**
+ * Above this, a "per turn" figure is treated as a session total divided by too
+ * few turns. Current coding-agent windows sit at or below this ceiling.
+ */
+const MAX_PLAUSIBLE_PROMPT_TOKENS = 1000000;
+/** Cursor batches several tools in one turn; a higher ratio means turns were under-counted. */
+const MAX_TOOLS_PER_TURN = 12;
 const NO_WASTE_TITLE = 'No major waste signals yet';
 
 const WRITE_TOOLS = new Set(['write', 'edit', 'strreplace', 'applypatch', 'editnotebook', 'delete']);
@@ -96,11 +105,55 @@ function pathIsOutsideRepo(filePath, workspaceRoot) {
   }
 }
 
-function inputTokensPerTurn(analysis) {
-  const turns = Number(analysis?.total_llm_turns) || 0;
+function measuredTurnInputs(analysis) {
+  return (analysis?.turns || [])
+    .filter((turn) => turn && turn.measured && Number(turn.metrics?.input_tokens) > 0)
+    .map((turn) => Number(turn.metrics.input_tokens) || 0);
+}
+
+/**
+ * Resolve a credible LLM-turn count for prompt-size math.
+ * Undercounted turns inflate tokens/turn into the millions.
+ */
+function resolvePromptTurnCount(analysis) {
+  const tools = Number(analysis?.total_tool_calls) || 0;
+  const recorded = Number(analysis?.total_llm_turns) || 0;
+  const metricTurns = Number(analysis?.measured_turn_count) || 0;
+  const perGeneration = measuredTurnInputs(analysis).length;
+  let turns = Math.max(recorded, metricTurns, perGeneration);
+  if (tools > 0 && (turns <= 0 || tools / turns > MAX_TOOLS_PER_TURN)) {
+    turns = Math.max(turns, Math.ceil(tools / FALLBACK_BATCH_FACTOR));
+  }
+  return turns;
+}
+
+function promptTokenStats(analysis) {
+  const perGeneration = measuredTurnInputs(analysis);
+  if (perGeneration.length >= 2) {
+    const avg = Math.round(perGeneration.reduce((sum, n) => sum + n, 0) / perGeneration.length);
+    return {
+      tokens_per_turn: avg,
+      turns: perGeneration.length,
+      reliable: avg > 0 && avg <= MAX_PLAUSIBLE_PROMPT_TOKENS,
+    };
+  }
+
   const input = Number(analysis?.metrics?.input_tokens) || 0;
-  if (turns <= 0 || input <= 0) return 0;
-  return Math.round(input / turns);
+  const turns = resolvePromptTurnCount(analysis);
+  if (turns <= 0 || input <= 0) {
+    return { tokens_per_turn: 0, turns, reliable: false };
+  }
+  const tokensPerTurn = Math.round(input / turns);
+  return {
+    tokens_per_turn: tokensPerTurn,
+    turns,
+    reliable: tokensPerTurn > 0 && tokensPerTurn <= MAX_PLAUSIBLE_PROMPT_TOKENS,
+  };
+}
+
+function inputTokensPerTurn(analysis) {
+  const stats = promptTokenStats(analysis);
+  return stats.reliable ? stats.tokens_per_turn : 0;
 }
 
 function sessionHadWrite(analysis) {
@@ -522,6 +575,15 @@ function analyzeSession(session, options = {}) {
   });
 
   const dur = durationMs(session);
+  const turnRows = summarizeTurns(session, turns, callGenerationIds);
+  const measuredTurnCount = metricSourceEvents(session).filter((event) => eventMetrics(event)).length;
+  const promptStats = promptTokenStats({
+    metrics,
+    total_tool_calls: totalToolCalls,
+    total_llm_turns: turns.totalTurns,
+    measured_turn_count: measuredTurnCount,
+    turns: turnRows,
+  });
 
   return {
     session_id: session.session_id,
@@ -538,12 +600,13 @@ function analyzeSession(session, options = {}) {
     subagents: summarizeSubagents(session),
     total_tool_calls: totalToolCalls,
     total_llm_turns: turns.totalTurns,
-    input_tokens_per_turn:
-      turns.totalTurns > 0 && metrics.input_tokens
-        ? Math.round((metrics.input_tokens || 0) / turns.totalTurns)
-        : 0,
+    measured_turn_count: measuredTurnCount,
+    prompt_turns: promptStats.turns,
+    input_tokens_per_turn: promptStats.reliable ? promptStats.tokens_per_turn : 0,
+    input_tokens_per_turn_raw: promptStats.tokens_per_turn,
+    input_tokens_per_turn_reliable: promptStats.reliable,
     turn_source: turns.source,
-    turns: summarizeTurns(session, turns, callGenerationIds),
+    turns: turnRows,
     compactions: (session.events || []).filter((event) => event.type === 'compact' || event.event === 'preCompact').length,
     tools,
     exploration: {
@@ -577,13 +640,16 @@ function groupSessionTurns(session, toolTimestamps, callGenerationIds) {
       }
       return indexById.get(id);
     });
-    return {
-      turnIndexByCall,
-      totalTurns: order.length,
-      usedTimestamps: false,
-      source: 'generation_id',
-      generationIds: order,
-    };
+    const toolsPerTurn = ids.length / Math.max(1, order.length);
+    if (toolsPerTurn <= MAX_TOOLS_PER_TURN) {
+      return {
+        turnIndexByCall,
+        totalTurns: order.length,
+        usedTimestamps: false,
+        source: 'generation_id',
+        generationIds: order,
+      };
+    }
   }
 
   const grouped = groupToolCallsIntoTurns(toolTimestamps);
@@ -862,6 +928,10 @@ function adviseFromSessions(analyses) {
     highGrepSessions: 0,
     promptPerTurnSum: 0,
     promptPerTurnCount: 0,
+    promptTurnSum: 0,
+    measuredSessions: 0,
+    promptImpact: null,
+    promptModel: null,
   };
 
   for (const a of analyses) {
@@ -881,10 +951,16 @@ function adviseFromSessions(analyses) {
       totals.heavyExplorationSessions += 1;
       if (sessionId) totals.explorationSessionIds.push(sessionId);
     }
-    const perTurn = a.input_tokens_per_turn || inputTokensPerTurn(a);
+    if (a.measured) totals.measuredSessions += 1;
+    const promptStats = promptTokenStats(a);
+    const perTurn = a.input_tokens_per_turn || (promptStats.reliable ? promptStats.tokens_per_turn : 0);
     if (perTurn > 0) {
       totals.promptPerTurnSum += perTurn;
       totals.promptPerTurnCount += 1;
+      totals.promptTurnSum += promptStats.turns || a.prompt_turns || a.total_llm_turns || 0;
+      if (!totals.promptModel) {
+        totals.promptModel = (a.models && a.models[0]) || a.metrics?.model || null;
+      }
       if (perTurn >= LARGE_PROMPT_TOKENS_PER_TURN && sessionId) {
         totals.largePromptSessionIds.push(sessionId);
       }
@@ -959,7 +1035,7 @@ function adviseFromSessions(analyses) {
       title: 'Noisy shell output flooding context',
       evidence: `${totals.largeShellSessions}/${n} session(s) had shell outputs ≥5KB (largest ${Math.round(totals.maxShell / 1024)}KB)${formatImpactSuffix(totals.shellImpact)}.`,
       experiment:
-        'Filter noisy commands at the source with native flags or short pipes (`--quiet`, `--onlyFailures`, `| tail -n 60`). Constrain the command that runs; do not redirect full logs to a temp file and Read them back.',
+        'Filter noisy commands at the source with native flags or short pipes (`--silent`, `--testPathPattern`, `| tail -n 60`). Constrain the command that runs; do not redirect full logs to a temp file and Read them back.',
       session_ids: sessionIdsOrAll(totals.largeShellSessionIds),
     });
   }
@@ -986,11 +1062,19 @@ function adviseFromSessions(analyses) {
   }
 
   if (avgPromptPerTurn >= LARGE_PROMPT_TOKENS_PER_TURN) {
+    const measuredLabel = totals.promptPerTurnCount || totals.measuredSessions || n;
+    const promptTurns = totals.promptTurnSum || totals.promptPerTurnCount;
+    const promptImpact = estimatePromptVolumeImpact({
+      tokensPerTurn: avgPromptPerTurn,
+      turns: promptTurns,
+      floorTokens: LARGE_PROMPT_TOKENS_PER_TURN,
+      model: totals.promptModel,
+    });
     candidates.push({
-      score: 45 + avgPromptPerTurn / 1000,
-      impact: null,
+      score: 80 + avgPromptPerTurn / 1000,
+      impact: promptImpact,
       title: 'Large prompt volume per turn',
-      evidence: `Average input is ${avgPromptPerTurn} tokens per LLM turn across ${n} session(s). Cache-hit rate is ${cacheShare}% — higher is better, and it does not cancel a large baseline prompt. Estimated spend ${formatCost(totals.totalCost)}.`,
+      evidence: `Average input is ${avgPromptPerTurn} tokens per LLM turn across ${measuredLabel} measured session(s). Cache-hit rate is ${cacheShare}% — higher is better, and it does not cancel a large baseline prompt. Estimated spend ${formatCost(totals.totalCost)}.`,
       experiment:
         'Do not add another always-on rule. Scope or shorten existing `.cursor/rules` files, then compare input tokens per turn with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.largePromptSessionIds),
@@ -1039,6 +1123,7 @@ function adviseFromSessions(analyses) {
     total_estimated_cost: totals.totalCost,
     cache_read_share_pct: cacheShare,
     avg_input_tokens_per_turn: avgPromptPerTurn,
+    measured_sessions: totals.measuredSessions,
     bottlenecks,
   };
 }
@@ -1060,7 +1145,11 @@ module.exports = {
   sessionHadWrite,
   EXPLORATION_WASTE_MIN_CALLS,
   LARGE_PROMPT_TOKENS_PER_TURN,
+  MAX_PLAUSIBLE_PROMPT_TOKENS,
+  MAX_TOOLS_PER_TURN,
   NO_WASTE_TITLE,
+  promptTokenStats,
+  resolvePromptTurnCount,
   WRITE_TOOLS,
   READ_TOOLS,
   GREP_TOOLS,

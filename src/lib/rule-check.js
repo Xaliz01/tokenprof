@@ -64,15 +64,38 @@ function checkProposedRule(text, conventions = null) {
     ok: issues.length === 0,
     issues,
     chars: rule.length,
+    kind: 'proposed',
   };
 }
 
 /**
  * Quality gate for rules that already live in the repo.
  * Existing architecture notes are not required to mention a test command.
+ * Length and scoping still matter because these files stay in always-on context.
  */
 function checkExistingRule(text) {
-  return checkProposedRule(text, null);
+  const rule = String(text || '');
+  const issues = [];
+
+  if (!rule.trim()) {
+    issues.push('Rule is empty.');
+  }
+  if (rule.length > MAX_RULE_CHARS) {
+    issues.push(`Rule is too long (${rule.length} chars). Keep it under ${MAX_RULE_CHARS} chars.`);
+  }
+  if (
+    /alwaysapply:\s*true/i.test(rule) &&
+    /(this repo only|this repository only|repository only|ignore this rule)/i.test(rule)
+  ) {
+    issues.push('Do not combine alwaysApply: true with a "this repo only" disclaimer. Use globs instead.');
+  }
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    chars: rule.length,
+    kind: 'existing',
+  };
 }
 
 function listCursorRuleFiles(workspaceRoot) {

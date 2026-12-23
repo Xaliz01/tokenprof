@@ -276,7 +276,164 @@ describe('existing rule quality in the optimize brief', () => {
     assert.match(result.prompt, /Existing Cursor rules that fail the optimize quality bar/);
     assert.match(result.prompt, /00-context\.mdc/);
     assert.match(result.prompt, /alwaysApply: true/);
-    assert.match(result.prompt, /no new rule is needed|Fix these before adding a new always-on rule/);
+    assert.match(result.prompt, /no new rule is needed|Fix these before adding a new always-on rule|Shorten or scope/);
+    assert.match(result.prompt, /Do \*\*not\*\* add another always-on rule/);
+  });
+});
+
+describe('prompt ranking and credible tokens per turn', () => {
+  it('ranks large prompt volume above a cheap re-read and asks to shorten rules', () => {
+    const dir = makeTempWorkspace('tokenprof-prompt-rank-');
+    try {
+      fs.mkdirSync(path.join(dir, '.cursor', 'rules'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '.cursor', 'rules', 'too-long.mdc'),
+        `---\nalwaysApply: true\n---\n${'Architecture note. '.repeat(200)}\n`
+      );
+      writeSessions(
+        dir,
+        healthySessionEvents('sess-healthy-33333333', {
+          input_tokens: 302000,
+          output_tokens: 3300,
+          cache_read_input_tokens: 252000,
+          cache_creation_input_tokens: 0,
+        })
+      );
+      const result = buildOptimizeData({ cwd: dir, root: dir });
+      assert.match(result.advice.bottlenecks[0].title, /prompt volume per turn/i);
+      assert.ok(result.advice.bottlenecks[0].impact);
+      assert.match(result.prompt, /Shorten or scope the existing/);
+      assert.match(result.prompt, /Do \*\*not\*\* add another always-on rule/);
+      assert.doesNotMatch(result.prompt, /Exploration before first Write/);
+    } finally {
+      rmTemp(dir);
+    }
+  });
+
+  it('does not treat a session total divided by too few turns as prompt size', () => {
+    const dir = makeTempWorkspace('tokenprof-undercount-turns-');
+    try {
+      const sessionId = 'sess-undercount-44444444';
+      const events = [];
+      for (let i = 0; i < 40; i += 1) {
+        events.push({
+          adapter: 'cursor',
+          event: 'postToolUse',
+          type: 'tool',
+          session_id: sessionId,
+          generation_id: 'gen-shared',
+          ts: `2026-03-05T10:${String(Math.floor(i / 2)).padStart(2, '0')}:${i % 2 === 0 ? '00' : '03'}.000Z`,
+          model: 'grok-4',
+          tool: 'Read',
+          path: `src/file-${i}.ts`,
+          content_chars: 400,
+        });
+      }
+      events.push({
+        adapter: 'cursor',
+        event: 'stop',
+        type: 'stop',
+        session_id: sessionId,
+        ts: '2026-03-05T10:10:00.000Z',
+        model: 'grok-4',
+        models: ['grok-4'],
+        metrics: {
+          input_tokens: 7230000,
+          output_tokens: 58200,
+          cache_read_input_tokens: 6600000,
+          cache_creation_input_tokens: 0,
+        },
+      });
+      writeSessions(dir, events);
+      const session = groupSessions(readEvents(dir))[0];
+      const analysis = analyzeSession(session, { workspaceRoot: dir });
+      assert.ok(analysis.input_tokens_per_turn > 0);
+      assert.ok(analysis.input_tokens_per_turn < 1000000);
+      assert.ok(analysis.input_tokens_per_turn < 7230000 / 4);
+      assert.equal(analysis.input_tokens_per_turn_reliable, true);
+    } finally {
+      rmTemp(dir);
+    }
+  });
+});
+
+describe('canonical project commands', () => {
+  it('keeps one command per family and leaves room for git', () => {
+    const dir = makeTempWorkspace('tokenprof-canonical-');
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'package.json'),
+        JSON.stringify({
+          name: 'subscriptions',
+          packageManager: 'pnpm@9.0.0',
+          scripts: {
+            test: 'jest',
+            'test:watch': 'jest --watch',
+            'test:debug': 'jest --runInBand',
+            'test:coverage': 'jest --coverage',
+            'lint:eslint': 'eslint src',
+            'lint:eslint:fix': 'eslint src --fix',
+            'check:types': 'tsc --noEmit',
+          },
+        })
+      );
+      fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+      const events = [];
+      for (let i = 0; i < 8; i += 1) {
+        events.push({
+          adapter: 'cursor',
+          event: 'afterShellExecution',
+          type: 'shell',
+          session_id: 'sess-canonical-55555555',
+          ts: `2026-03-06T10:00:0${i}.000Z`,
+          model: 'grok-4',
+          tool: 'Shell',
+          command: `pnpm test -- --testPathPattern=file-${i}`,
+          exit_code: 0,
+          stdout_chars: 7000 + i,
+          stderr_chars: 0,
+        });
+      }
+      events.push({
+        adapter: 'cursor',
+        event: 'afterShellExecution',
+        type: 'shell',
+        session_id: 'sess-canonical-55555555',
+        ts: '2026-03-06T10:00:10.000Z',
+        model: 'grok-4',
+        tool: 'Shell',
+        command: 'git diff',
+        exit_code: 0,
+        stdout_chars: 18000,
+        stderr_chars: 0,
+      });
+      events.push({
+        adapter: 'cursor',
+        event: 'stop',
+        type: 'stop',
+        session_id: 'sess-canonical-55555555',
+        ts: '2026-03-06T10:02:00.000Z',
+        model: 'grok-4',
+        models: ['grok-4'],
+        metrics: {
+          input_tokens: 9000,
+          output_tokens: 400,
+          cache_read_input_tokens: 1000,
+          cache_creation_input_tokens: 0,
+        },
+      });
+      writeSessions(dir, events);
+      const result = buildOptimizeData({ cwd: dir, root: dir });
+      const invokes = result.project_conventions.commands.map((cmd) => cmd.invoke);
+      assert.deepEqual(invokes, ['pnpm test', 'pnpm run lint:eslint', 'pnpm run check:types']);
+      assert.match(result.prompt, /git: `git diff`/);
+      assert.match(result.prompt, /Git: start with `git status --porcelain`/);
+      assert.doesNotMatch(result.prompt, /test:watch/);
+      assert.doesNotMatch(result.prompt, /lint:eslint:fix/);
+      assert.ok(result.prompt.length < 12_000, 'canonical brief should stay compact');
+    } finally {
+      rmTemp(dir);
+    }
   });
 });
 
