@@ -23,12 +23,14 @@ Agent cost and latency rarely come from “the model alone.” They come from wo
 # from any repo you want to profile
 npx tokenprof init
 
-# or pin a local checkout / absolute node binary
-npx tokenprof init --local
+# optional: keep the old PATH-based command, or pin a custom invocation
+npx tokenprof init --global
 npx tokenprof init --command '/usr/bin/node /path/to/tokenprof/bin/tokenprof.js hook'
 ```
 
-This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `afterAgentResponse`, `stop`, `preCompact`, `subagentStart`, `subagentStop`) and adds `.tokenprof/` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`). `--local` pins `process.execPath` so Cursor’s non-interactive shell doesn’t pick an older Node on `PATH`.
+This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `afterAgentResponse`, `stop`, `preCompact`, `subagentStart`, `subagentStop`) and adds `.tokenprof/` plus `.cursor/hooks.json` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`).
+
+By default, `init` copies tokenprof into `.tokenprof/runtime/` and pins `process.execPath` plus that copy in every hook command. Cursor runs hooks outside your interactive shell, so a `PATH` lookup for `tokenprof` or `node` is unreliable after `npx`, nvm, or fnm. `--local` remains an alias for this pinned install. Use `--global` only when `tokenprof` and Node **>= 18** are already visible to Cursor. Re-run `tokenprof init` after upgrading so the copied runtime matches the new version.
 
 Hooks never block the agent and never inject warnings into the conversation.
 
@@ -250,7 +252,7 @@ src/
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
   commands/      # init, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, optimize, ui
-  lib/           # storage, pricing, redact, analyze, format, optimize, optimize-verdict, rule-check, project-conventions, clipboard, hooks, ui-data, ui-loop
+  lib/           # storage, pricing, redact, analyze, format, optimize, optimize-verdict, rule-check, project-conventions, clipboard, hooks, runtime, gitignore, ui-data, ui-loop
   ui/            # self-contained local dashboard HTML (no external assets)
 ```
 
@@ -263,6 +265,8 @@ When `input_tokens >= cache_read_input_tokens` (Cursor stop-hook style), `input_
 ## Privacy & local-first
 
 - Data stays in `.tokenprof/sessions.jsonl` inside your repo workspace
+- `init` gitignores `.tokenprof/` and `.cursor/hooks.json` because both contain machine-local paths
+- `.claude/settings.json` is left tracked: Claude Code stores project settings there beside tokenprof hooks
 - No network calls (CLI and `tokenprof ui` are fully offline)
 - `tokenprof ui` binds to `127.0.0.1` only; `--redact` locks the local API against raw path leakage
 - Hooks are append-only telemetry — they do not block tools or inject messages into the agent

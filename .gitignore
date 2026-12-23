@@ -1,5 +1,6 @@
-# tokenprof local session data
+# tokenprof local files
 .tokenprof/
+.cursor/hooks.json
 
 # Logs
 logs
