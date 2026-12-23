@@ -6,8 +6,10 @@ const { readEventsFromFile, resolveSessionsFile } = require('./ui-data');
 const {
   analyzeSession,
   compareSessions,
+  adviseFromSessions,
   EXPLORATION_WASTE_MIN_CALLS,
   LARGE_PROMPT_TOKENS_PER_TURN,
+  NO_WASTE_TITLE,
 } = require('./analyze');
 const { sessionOutcome } = require('./annotations');
 const { readBenchRuns, summarizeBench } = require('./bench');
@@ -29,6 +31,18 @@ function hottestRereadCount(analysis) {
 
 function driverDropped(before, after) {
   return Number(after) < Number(before);
+}
+
+function topDriverKind(analysis) {
+  const advice = adviseFromSessions([analysis]);
+  const top = (advice.bottlenecks || []).find((b) => b && b.title !== NO_WASTE_TITLE);
+  const title = String(top?.title || '');
+  if (/prompt volume/i.test(title)) return 'input_tokens_per_turn';
+  if (/noisy shell/i.test(title)) return 'largest_shell_output';
+  if (/re-read/i.test(title)) return 'hottest_reads';
+  if (/exploration/i.test(title)) return 'exploration_before_write';
+  if (/search-heavy/i.test(title)) return 'grep_count';
+  return null;
 }
 
 /**
@@ -89,8 +103,11 @@ function buildOptimizeVerdict(options = {}) {
   const exploreAfter = analysisAfter.exploration?.before_first_write || 0;
   const promptBefore = analysisBefore.input_tokens_per_turn || 0;
   const promptAfter = analysisAfter.input_tokens_per_turn || 0;
+  const grepBefore = analysisBefore.grep_count || 0;
+  const grepAfter = analysisAfter.grep_count || 0;
   const costBefore = analysisBefore.estimated_cost || 0;
   const costAfter = analysisAfter.estimated_cost || 0;
+  const targeted = topDriverKind(analysisBefore);
 
   const drivers = [
     {
@@ -121,13 +138,22 @@ function buildOptimizeVerdict(options = {}) {
         promptBefore >= LARGE_PROMPT_TOKENS_PER_TURN &&
         driverDropped(promptBefore, promptAfter),
     },
+    {
+      name: 'grep_count',
+      before: grepBefore,
+      after: grepAfter,
+      dropped: grepBefore >= 15 && driverDropped(grepBefore, grepAfter),
+    },
   ];
-  const topDropped = drivers.some((d) => d.dropped && d.before > 0);
+  const targetedDriver = drivers.find((d) => d.name === targeted) || null;
+  const topDropped = targetedDriver
+    ? Boolean(targetedDriver.dropped && targetedDriver.before > 0)
+    : drivers.some((d) => d.dropped && d.before > 0);
   const costDropped = costAfter < costBefore;
 
   let status = 'gain';
   if (reasons.length) status = 'invalid';
-  else if (!topDropped && !costDropped) status = 'no_gain';
+  else if (!topDropped) status = 'no_gain';
 
   const bench = summarizeBench(readBenchRuns(workspaceRoot));
 
@@ -145,6 +171,7 @@ function buildOptimizeVerdict(options = {}) {
       task_id: outcomeAfter.task_id,
     },
     drivers,
+    top_driver: targeted,
     cost: { before: costBefore, after: costAfter, dropped: costDropped },
     comparison,
     bench,
@@ -185,10 +212,13 @@ function formatOptimizeVerdict(verdict, options = {}) {
   }
 
   lines.push('');
+  if (verdict.top_driver) {
+    lines.push(`Top driver: ${verdict.top_driver}`);
+  }
   if (verdict.status === 'gain') {
-    lines.push('Verdict: GAIN — top waste driver or cost dropped, and both tasks succeeded.');
+    lines.push('Verdict: GAIN — the top waste driver dropped, and both tasks succeeded.');
   } else if (verdict.status === 'no_gain') {
-    lines.push('Verdict: NO GAIN — both tasks succeeded, but the top waste driver and cost did not drop.');
+    lines.push('Verdict: NO GAIN — both tasks succeeded, but the top waste driver did not drop.');
   } else {
     lines.push('Verdict: INVALID — a cheaper failed or unmarked run is not a win.');
     for (const reason of verdict.reasons) lines.push(`- ${reason}`);

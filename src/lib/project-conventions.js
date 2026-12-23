@@ -48,10 +48,41 @@ function classifyScript(name, command) {
   const blob = `${name} ${command}`;
   if (name === 'test' || name.startsWith('test:')) return 'test';
   if (name === 'lint' || name.startsWith('lint:')) return 'lint';
+  if (name === 'typecheck' || name === 'check:types' || name === 'types') return 'typecheck';
   for (const entry of SCRIPT_KINDS) {
     if (entry.re.test(blob)) return entry.kind;
   }
   return null;
+}
+
+function isAuxiliaryScript(name) {
+  return /(^|:)(fix|watch|debug|coverage)$/.test(String(name || '')) || /^test:.+/.test(String(name || ''));
+}
+
+function commandPreference(cmd) {
+  const name = String(cmd.name || '');
+  if (cmd.kind === 'test') return name === 'test' ? 0 : 1;
+  if (cmd.kind === 'lint') {
+    if (name === 'lint') return 0;
+    if (name === 'lint:eslint') return 1;
+    return 2;
+  }
+  if (cmd.kind === 'typecheck') {
+    if (name === 'typecheck' || name === 'check:types') return 0;
+    return 1;
+  }
+  return 3;
+}
+
+function canonicalCommands(commands) {
+  const picked = [];
+  for (const kind of ['test', 'lint', 'typecheck']) {
+    const ofKind = (commands || [])
+      .filter((cmd) => cmd.kind === kind && !isAuxiliaryScript(cmd.name))
+      .sort((a, b) => commandPreference(a) - commandPreference(b) || a.name.localeCompare(b.name));
+    if (ofKind[0]) picked.push(ofKind[0]);
+  }
+  return picked;
 }
 
 function detectRunner(command) {
@@ -168,16 +199,18 @@ function excerptAgentFile(text) {
     .replace(/\s+/g, ' ')
     .trim();
   if (!body) return '';
-  return body.length <= 280 ? body : `${body.slice(0, 279)}…`;
+  return body.length <= 120 ? body : `${body.slice(0, 119)}…`;
 }
 
 function listExistingAgentFiles(root) {
   const found = [];
   for (const name of ['AGENTS.md', 'CLAUDE.md', '.cursorrules']) {
     if (!exists(root, name)) continue;
+    const text = readText(root, name) || '';
     found.push({
       path: name,
-      excerpt: excerptAgentFile(readText(root, name)),
+      chars: text.length,
+      excerpt: excerptAgentFile(text),
     });
   }
   const rulesDir = path.join(root, '.cursor', 'rules');
@@ -186,9 +219,11 @@ function listExistingAgentFiles(root) {
       for (const name of fs.readdirSync(rulesDir).sort()) {
         if (name.endsWith('.mdc') || name.endsWith('.md')) {
           const rel = `.cursor/rules/${name}`;
+          const text = readText(root, rel) || '';
           found.push({
             path: rel,
-            excerpt: excerptAgentFile(readText(root, rel)),
+            chars: text.length,
+            excerpt: '',
           });
         }
       }
@@ -196,7 +231,7 @@ function listExistingAgentFiles(root) {
   } catch {
     // Ignore unreadable rule directories.
   }
-  return found.slice(0, 6);
+  return found;
 }
 
 function classifyObservedCommand(command) {
@@ -251,15 +286,24 @@ function collectObservedCommands(sessions) {
   }
 
   const rank = { test: 0, lint: 1, typecheck: 2, git: 3, github: 4, other: 5 };
-  return [...byCommand.values()]
+  const caps = { test: 2, lint: 1, typecheck: 1, git: 2, github: 1, other: 1 };
+  const kept = [];
+  const used = { test: 0, lint: 0, typecheck: 0, git: 0, github: 0, other: 0 };
+  const ranked = [...byCommand.values()]
     .filter((item) => item.kind !== 'other' || item.runs >= 2 || item.max_output_chars >= 5000)
     .sort((a, b) => {
       const kindDelta = (rank[a.kind] ?? 9) - (rank[b.kind] ?? 9);
       if (kindDelta !== 0) return kindDelta;
       if (b.max_output_chars !== a.max_output_chars) return b.max_output_chars - a.max_output_chars;
       return b.runs - a.runs;
-    })
-    .slice(0, 8);
+    });
+  for (const item of ranked) {
+    const kind = caps[item.kind] != null ? item.kind : 'other';
+    if (used[kind] >= caps[kind]) continue;
+    kept.push(item);
+    used[kind] += 1;
+  }
+  return kept;
 }
 
 function quietHints(commands) {
@@ -316,16 +360,12 @@ function discoverProjectConventions(workspaceRoot, options = {}) {
     ...collectOtherCommands(root),
   ];
 
-  // Keep the brief small: prefer test/lint/typecheck, then build.
-  const rank = { test: 0, lint: 1, typecheck: 2, build: 3 };
-  commands.sort((a, b) => (rank[a.kind] ?? 9) - (rank[b.kind] ?? 9) || a.name.localeCompare(b.name));
-
   const observed = collectObservedCommands(options.sessions || []);
   const benchTasks = Array.isArray(options.benchTasks) ? options.benchTasks : [];
 
   return {
     package_manager: packageManager,
-    commands: commands.slice(0, 8),
+    commands: canonicalCommands(commands),
     observed_commands: observed,
     quiet_hints: [...quietHints(commands), ...observedHints(observed)],
     existing_agent_files: listExistingAgentFiles(root),
@@ -375,8 +415,10 @@ function formatProjectConventions(conventions) {
     lines.push('- Existing agent files. Do not duplicate guidance already covered there:');
     for (const file of conventions.existing_agent_files) {
       const filePath = typeof file === 'string' ? file : file.path;
+      const chars = typeof file === 'string' ? 0 : Number(file.chars) || 0;
       const excerpt = typeof file === 'string' ? '' : file.excerpt;
-      lines.push(`  - \`${filePath}\`${excerpt ? `: ${excerpt}` : ''}`);
+      const size = chars ? ` (${chars} chars)` : '';
+      lines.push(`  - \`${filePath}\`${size}${excerpt ? `: ${excerpt}` : ''}`);
     }
   } else {
     lines.push('- Existing agent files: none discovered.');
@@ -412,8 +454,9 @@ function redactProjectConventions(conventions, redactor) {
     commands,
     observed_commands: observed,
     quiet_hints: conventions.quiet_hints || [],
-    existing_agent_files: (conventions.existing_agent_files || []).map((_, i) => ({
+    existing_agent_files: (conventions.existing_agent_files || []).map((file, i) => ({
       path: `agent-file-${i + 1}`,
+      chars: typeof file === 'string' ? 0 : Number(file.chars) || 0,
       excerpt: '[redacted]',
     })),
     bench_tasks: (conventions.bench_tasks || []).map((_, i) => `task-${i + 1}`),
@@ -426,4 +469,5 @@ module.exports = {
   redactProjectConventions,
   collectObservedCommands,
   excerptAgentFile,
+  canonicalCommands,
 };

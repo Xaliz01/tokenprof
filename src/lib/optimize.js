@@ -24,11 +24,11 @@ const { collectExistingRuleChecks } = require('./rule-check');
 
 const AGENT_INSTRUCTIONS = [
   'Analyze the real tokenprof session metrics below from this repository.',
-  'If the Top waste drivers section says no actionable waste was detected, conclude that **no new rule is needed**. Do not add permanent context to a healthy session.',
-  'Otherwise propose a **short, targeted** coding-agent rule that addresses the **top 2–3 waste drivers** without bloating context.',
+  'Follow the **Required action** section. It overrides the generic rule-writing advice.',
+  'If the Top waste drivers section says no actionable waste was detected and no existing Cursor rule fails the quality bar, conclude that **no new rule is needed**. Do not add permanent context to a healthy session.',
+  'If the Required action is to shorten or scope existing `.cursor/rules` files, do that first. Do not add another always-on rule.',
+  'Otherwise propose a **short, targeted** coding-agent rule or a small workflow note that addresses the **top waste driver** without bloating context.',
   'Prefer a concise `.cursor/rules/<name>.mdc` file, or a small addition to `AGENTS.md` / workflow notes — not a long style guide.',
-  'If the top driver is large prompt volume per turn, do **not** add another always-on rule. Scope or shorten existing `.cursor/rules` files instead.',
-  'If existing Cursor rules fail the quality bar, fix those files before proposing a new always-on rule.',
   '',
   'Your proposal must:',
   '1. Name the waste pattern(s) it prevents (re-reads, noisy shell dumps, exploration thrash, search spam, large baseline context, etc.).',
@@ -39,11 +39,53 @@ const AGENT_INSTRUCTIONS = [
   '6. Prefer **project-specific conventions** over generic agent advice. Use the Project conventions section: write the test, lint, and typecheck commands this repository actually defines, plus architecture entry points such as the spec, port, or direct caller. Do not invent commands from another stack. Do not treat a shared script prefix (for example a codegen step listed in `package.json`) as waste unless the sessions actually re-ran it.',
   '7. Do **not** restate defaults that modern coding agents already follow, such as using Read instead of `cat`, grepping before opening a huge file, or avoiding an unfiltered dump of a source file.',
   '8. Scope a Cursor `.mdc` rule correctly. In a single-repository workspace, `alwaysApply: true` is fine for a repo-wide rule. In a multi-root workspace, or when the rule only covers a subtree, set `globs` (for example `<repo>/**`) and `alwaysApply: false`. Do not combine `alwaysApply: true` with a "this repo only" disclaimer.',
-  '9. Constrain the **command that runs**. Shell output enters context automatically, so a rule that only says "do not paste the full log" is too late. Prefer native quiet flags and short pipes (`--silent`, `--onlyFailures`, `| tail -n 60`) over redirecting a command to a temp file and reading it back.',
+  '9. Constrain the **command that runs**. Shell output enters context automatically, so a rule that only says "do not paste the full log" is too late. Prefer native quiet flags and short pipes (`--silent`, `--testPathPattern`, `| tail -n 60`) over redirecting a command to a temp file and reading it back.',
   '10. Keep exploration guidance safe: start from the files named by the task, their spec, and direct callers, then expand when types, contracts, or coupled code require it. Do not tell the agent to stop as soon as one edit location is named. A handful of targeted reads before the first edit is healthy; only treat exploration as waste when the absolute Read/Grep count before the first Write is high.',
   '11. Do not micro-manage reads with mandatory `offset`/`limit` slices around every symbol. Slice only when a file is large enough that a full Read would waste context, and re-read only after the file changed or a different region is needed.',
-  '12. Explain how to verify the gain: check the proposed rule with `tokenprof optimize --check-rule <path>`, re-run a comparable task, mark both sessions successful with `tokenprof mark` or `tokenprof check`, then run `tokenprof optimize --verdict <baseline-session> <after-session>`. A real gain is a drop in the top waste driver (largest shell output, re-reads ≥2, high pre-write Read/Grep count, or input tokens per turn) while both tasks still succeed. A cheaper failed or unmarked run is not a win. A high cache-hit rate is a health signal, not waste.',
+  '12. Explain how to verify the gain: check a new rule with `tokenprof optimize --check-rule <path>`, or a shortened existing rule with `tokenprof optimize --check-rule <path> --existing`. Re-run a comparable task, mark both sessions successful with `tokenprof mark` or `tokenprof check`, then run `tokenprof optimize --verdict <baseline-session> <after-session>`. A real gain is a drop in the top waste driver (largest shell output, re-reads ≥2, high pre-write Read/Grep count, or input tokens per turn) while both tasks still succeed. A cheaper failed or unmarked run is not a win. A high cache-hit rate is a health signal, not waste.',
 ].join('\n');
+
+function driverKind(title) {
+  const text = String(title || '');
+  if (/prompt volume/i.test(text)) return 'prompt';
+  if (/noisy shell/i.test(text)) return 'shell';
+  if (/re-read/i.test(text)) return 'reread';
+  if (/exploration/i.test(text)) return 'exploration';
+  if (/search-heavy/i.test(text)) return 'search';
+  return 'other';
+}
+
+function requiredActionLines(drivers, failedRuleChecks) {
+  const lines = ['## Required action'];
+  const promptDriver = (drivers || []).some((driver) => driverKind(driver.title) === 'prompt');
+  const failed = failedRuleChecks || [];
+  if (!(drivers || []).length && !failed.length) {
+    lines.push('No new rule is needed. Do not add permanent context to a healthy session.');
+    return lines;
+  }
+  if (promptDriver || failed.length) {
+    lines.push(
+      'Shorten or scope the existing `.cursor/rules` files first. Do **not** add another always-on rule.'
+    );
+    if (failed.length) {
+      lines.push(
+        'Fix every file listed under the quality bar. Check a shortened existing rule with `tokenprof optimize --check-rule <path> --existing`.'
+      );
+    }
+    const shellDriver = (drivers || []).find((driver) => driverKind(driver.title) === 'shell');
+    if (shellDriver) {
+      lines.push(
+        'After the always-on context is smaller, a short workflow note may quiet the top shell commands. Keep that note out of a new always-on rule while prompt volume remains a driver.'
+      );
+    }
+    return lines;
+  }
+  const top = drivers[0];
+  lines.push(
+    `Address the top waste driver only: **${top.title}**. Propose one short reusable rule or workflow note for that driver.`
+  );
+  return lines;
+}
 
 /**
  * Collect deduplicated concrete offenders across analyses, sorted by est. impact.
@@ -160,8 +202,11 @@ function baselineProgress(analyses) {
   let promptPerTurnSum = 0;
   let promptPerTurnCount = 0;
   let outsideRereads = 0;
+  let measuredSessions = 0;
+  const rereadTotals = new Map();
 
   for (const a of list) {
+    if (a.measured) measuredSessions += 1;
     largestShell = Math.max(largestShell, Number(a.largest_shell_output) || 0);
     explorationSum += Number(a.exploration?.before_first_write) || 0;
     const perTurn = Number(a.input_tokens_per_turn) || 0;
@@ -176,11 +221,20 @@ function baselineProgress(analyses) {
         outsideRereads += 1;
         continue;
       }
-      if (reads > hottestReads) {
-        hottestReads = reads;
-        hottestPath = f.path || null;
-      }
+      const key = String(f.path || '');
+      if (!key) continue;
+      const cur = rereadTotals.get(key) || { path: key, reads: 0, sessions: 0, max_reads: 0 };
+      cur.reads += reads;
+      cur.sessions += 1;
+      cur.max_reads = Math.max(cur.max_reads, reads);
+      rereadTotals.set(key, cur);
     }
+  }
+
+  const hottest = [...rereadTotals.values()].sort((a, b) => b.reads - a.reads || b.max_reads - a.max_reads)[0];
+  if (hottest) {
+    hottestReads = hottest.reads;
+    hottestPath = hottest.path;
   }
 
   return {
@@ -194,6 +248,9 @@ function baselineProgress(analyses) {
     avg_input_tokens_per_turn: promptPerTurnCount
       ? Math.round(promptPerTurnSum / promptPerTurnCount)
       : 0,
+    measured_sessions: measuredSessions,
+    hottest_reads_max: hottest ? hottest.max_reads : 0,
+    hottest_sessions: hottest ? hottest.sessions : 0,
     outside_repo_rereads: outsideRereads,
   };
 }
@@ -209,6 +266,7 @@ function summarizeMetrics(analyses) {
   let promptPerTurnSum = 0;
   let promptPerTurnCount = 0;
   let totalTurns = 0;
+  let measuredSessions = 0;
 
   for (const a of analyses || []) {
     totalCost += a.estimated_cost || 0;
@@ -219,6 +277,7 @@ function summarizeMetrics(analyses) {
     totalOutput += a.metrics?.output_tokens || 0;
     wasteCount += Array.isArray(a.waste_signals) ? a.waste_signals.length : 0;
     totalTurns += Number(a.total_llm_turns) || 0;
+    if (a.measured) measuredSessions += 1;
     const perTurn = Number(a.input_tokens_per_turn) || 0;
     if (perTurn > 0) {
       promptPerTurnSum += perTurn;
@@ -246,6 +305,7 @@ function summarizeMetrics(analyses) {
     avg_input_tokens_per_turn: promptPerTurnCount
       ? Math.round(promptPerTurnSum / promptPerTurnCount)
       : 0,
+    measured_sessions: measuredSessions,
   };
 }
 
@@ -294,6 +354,9 @@ function buildOptimizePrompt(analyses, options = {}) {
     );
   } else {
     lines.push(`- Recent sessions analyzed: **${metrics.sessions}**`);
+    if (metrics.measured_sessions != null) {
+      lines.push(`- Measured sessions: **${metrics.measured_sessions}**`);
+    }
     lines.push(
       '- Treat these sessions as evidence of recurring waste. Propose rules that should still help on later, different tasks in this repository.'
     );
@@ -316,8 +379,9 @@ function buildOptimizePrompt(analyses, options = {}) {
     `- Tokens: **${formatCompactTokens(metrics.input_tokens)}** in / **${formatCompactTokens(metrics.cache_read_input_tokens)}** cache-read / **${formatCompactTokens(metrics.output_tokens)}** out`
   );
   if (metrics.avg_input_tokens_per_turn) {
+    const measured = metrics.measured_sessions || metrics.sessions;
     lines.push(
-      `- Avg input tokens per LLM turn: **${formatCompactTokens(metrics.avg_input_tokens_per_turn)}**`
+      `- Avg input tokens per LLM turn: **${formatCompactTokens(metrics.avg_input_tokens_per_turn)}** across **${measured}** measured session(s)`
     );
   }
   lines.push(`- Tool calls: **${metrics.total_tool_calls}**`);
@@ -387,6 +451,11 @@ function buildOptimizePrompt(analyses, options = {}) {
   }
   if (lines[lines.length - 1] !== '') lines.push('');
 
+  for (const line of requiredActionLines(drivers, failedRuleChecks)) {
+    lines.push(line);
+  }
+  lines.push('');
+
   lines.push('## Concrete offenders (deduplicated, highest impact first)');
   lines.push(
     'These files and commands are **examples** of waste patterns. Turn durable command patterns (test, lint, git, GitHub CLI) into reusable project conventions. Do not write a rule that only applies to these specific paths, and do not turn one-off file reads into generic Read/Grep advice.'
@@ -401,12 +470,16 @@ function buildOptimizePrompt(analyses, options = {}) {
   lines.push('');
 
   lines.push('## How to close the loop');
-  if (!drivers.length) {
+  if (!drivers.length && !failedRuleChecks.length) {
     lines.push('1. Do not add a new rule unless you are fixing an existing Cursor rule that failed the quality bar.');
+  } else if (failedRuleChecks.length || drivers.some((driver) => driverKind(driver.title) === 'prompt')) {
+    lines.push('1. Shorten or scope the existing Cursor rules named above. Do not add a new always-on rule.');
   } else {
-    lines.push('1. Apply the proposed rule / workflow change.');
+    lines.push('1. Apply the proposed rule / workflow change for the top waste driver.');
   }
-  lines.push('2. Check the generated rule with `tokenprof optimize --check-rule <path>`.');
+  lines.push(
+    '2. Check a new rule with `tokenprof optimize --check-rule <path>`. Check a shortened existing rule with `tokenprof optimize --check-rule <path> --existing`.'
+  );
   lines.push('3. Run a comparable agent task with tokenprof hooks still installed.');
   lines.push('4. Mark both sessions successful with `tokenprof mark <session> --task <id> --pass` or `tokenprof check`.');
   if (baseline.session_ids.length) {
@@ -421,12 +494,23 @@ function buildOptimizePrompt(analyses, options = {}) {
     );
   }
   lines.push('6. A real gain is a drop in the top waste driver while both tasks still succeed. Watch:');
-  lines.push(`   - Largest shell output: **${baseline.largest_shell_output}** chars`);
-  if (baseline.hottest_path && baseline.hottest_reads >= 2) {
-    lines.push(
-      `   - Hottest re-read: \`${baseline.hottest_path}\` × **${baseline.hottest_reads}**`
-    );
-  } else {
+  const watchKinds = new Set(drivers.slice(0, 3).map((driver) => driverKind(driver.title)));
+  if (watchKinds.has('shell') || !drivers.length) {
+    lines.push(`   - Largest shell output: **${baseline.largest_shell_output}** chars`);
+  }
+  if (watchKinds.has('reread')) {
+    if (baseline.hottest_path && baseline.hottest_reads >= 2) {
+      const sessionBit =
+        baseline.hottest_sessions > 1
+          ? ` across ${baseline.hottest_sessions} session(s)`
+          : '';
+      lines.push(
+        `   - Hottest re-read: \`${baseline.hottest_path}\` × **${baseline.hottest_reads}**${sessionBit}`
+      );
+    } else {
+      lines.push('   - Hottest re-read: none (a single read is not a re-read)');
+    }
+  } else if (!drivers.length) {
     lines.push('   - Hottest re-read: none (a single read is not a re-read)');
   }
   if (baseline.outside_repo_rereads) {
@@ -434,16 +518,18 @@ function buildOptimizePrompt(analyses, options = {}) {
       `   - Ignored ${baseline.outside_repo_rereads} re-read path(s) outside this repository`
     );
   }
-  lines.push(
-    `   - Exploration before first Write: **${baseline.avg_exploration_before_write}** Read/Grep calls`
-  );
-  if (baseline.avg_input_tokens_per_turn) {
+  if (watchKinds.has('exploration')) {
+    lines.push(
+      `   - Exploration before first Write: **${baseline.avg_exploration_before_write}** Read/Grep calls`
+    );
+  }
+  if (watchKinds.has('prompt') && baseline.avg_input_tokens_per_turn) {
     lines.push(
       `   - Avg input tokens per LLM turn: **${formatCompactTokens(baseline.avg_input_tokens_per_turn)}**`
     );
   }
   lines.push('   - Estimated cost, input tokens, cache-hit rate, and tool calls');
-  lines.push('7. The verdict uses the same deltas as `tokenprof compare --require-success`. Keep iterating on the top remaining waste driver only. A cheaper failed or unmarked run is not a win.');
+  lines.push('7. The verdict uses the same success gate as `tokenprof compare --require-success`, and it requires a drop in the top waste driver. Keep iterating on the top remaining waste driver only. A cheaper failed or unmarked run is not a win.');
 
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }

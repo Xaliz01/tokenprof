@@ -252,6 +252,37 @@ function estimateRereadImpact({
 }
 
 /**
+ * Cost of carrying prompt volume above `floorTokens` on every LLM turn.
+ * The first turn is charged at the uncached input rate; later turns replay
+ * at the cache-read rate.
+ */
+function estimatePromptVolumeImpact({ tokensPerTurn, turns, floorTokens, model }) {
+  const perTurn = Math.max(0, Math.round(Number(tokensPerTurn) || 0));
+  const turnCount = Math.max(0, Math.round(Number(turns) || 0));
+  const floor = Math.max(0, Math.round(Number(floorTokens) || 0));
+  const excess = Math.max(0, perTurn - floor);
+  if (excess <= 0 || turnCount <= 0) return null;
+
+  const pricing = lookupPricing(model);
+  const replayTurns = Math.max(0, turnCount - 1);
+  const replayTokens = excess * replayTurns;
+  const cost =
+    (excess * pricing.input) / 1e6 + (replayTokens * pricing.cacheRead) / 1e6;
+
+  return {
+    injected_tokens: excess,
+    remaining_turns: replayTurns,
+    remaining_steps: replayTurns,
+    est_replay_tokens: replayTokens,
+    est_total_tokens: excess * turnCount,
+    est_cost: roundMoney(cost),
+    est_cost_fmt: formatCost(roundMoney(cost)),
+    pricing_match: pricing.match,
+    note: 'est. — prompt tokens above the always-on floor, replayed on later LLM turns',
+  };
+}
+
+/**
  * Build session-level caps from known token metrics.
  * Returns null-ish zeros when totals are unknown (no capping applied).
  */
@@ -443,6 +474,7 @@ module.exports = {
   remainingTurnsAfter,
   estimateContextReplayImpact,
   estimateRereadImpact,
+  estimatePromptVolumeImpact,
   buildSessionCaps,
   capImpactToSession,
   scaleImpact,

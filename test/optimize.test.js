@@ -75,6 +75,7 @@ describe('optimize prompt generation', () => {
     assert.match(prompt, /tokenprof compare/);
     assert.match(prompt, /## Scope/);
     assert.match(prompt, /## Top waste drivers/);
+    assert.match(prompt, /## Required action/);
     assert.match(prompt, /## Concrete offenders/);
     assert.match(prompt, /## How to close the loop/);
     assert.match(prompt, /English only/);

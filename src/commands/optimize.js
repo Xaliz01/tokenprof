@@ -9,7 +9,7 @@ const { resolveWorkspaceRoot } = require('../lib/workspace');
 const { readEvents, groupSessions, recentSessions } = require('../lib/storage');
 const { discoverProjectConventions } = require('../lib/project-conventions');
 const { readBenchConfig } = require('../lib/bench');
-const { checkProposedRule, formatRuleCheck } = require('../lib/rule-check');
+const { checkProposedRule, checkExistingRule, formatRuleCheck } = require('../lib/rule-check');
 const { buildOptimizeVerdict, formatOptimizeVerdict } = require('../lib/optimize-verdict');
 
 function loadBenchTaskIds(workspaceRoot) {
@@ -35,7 +35,7 @@ async function checkRuleCommand(args, workspaceRoot) {
     sessions,
     benchTasks: loadBenchTaskIds(workspaceRoot),
   });
-  const result = checkProposedRule(text, conventions);
+  const result = args.existing ? checkExistingRule(text) : checkProposedRule(text, conventions);
   const out = args.json ? JSON.stringify(result, null, 2) : formatRuleCheck(result);
   process.stdout.write(out + (out.endsWith('\n') ? '' : '\n'));
   if (!result.ok) process.exitCode = 1;
