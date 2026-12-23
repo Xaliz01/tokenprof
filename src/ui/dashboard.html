@@ -672,6 +672,7 @@
             <select id="compareB"></select>
           </label>
         </div>
+        <p class="status-line">Compare parent sessions. Subagent conversations are folded into the parent that launched them.</p>
         <div class="compare-grid" id="compareGrid"></div>
       </section>
 
@@ -1512,8 +1513,10 @@
     var prev = state.adviseSessionId || '';
     var newestFirst = (sessions || []).slice().reverse();
     el.adviseSession.innerHTML = '<option value="">All sessions</option>' + newestFirst.map(function (s) {
+      var subCount = Number(s.subagents && s.subagents.started) || 0;
+      var subBit = subCount ? ' · ' + subCount + ' subagent' + (subCount === 1 ? '' : 's') : '';
       return '<option value="' + escapeHtml(s.session_id) + '">' +
-        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost))) +
+        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + subBit) +
         '</option>';
     }).join('');
     if (prev && newestFirst.some(function (s) { return s.session_id === prev; })) {
