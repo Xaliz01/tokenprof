@@ -267,6 +267,19 @@
       color: var(--accent);
       font-weight: 600;
     }
+    .subagent-detail {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .subagent-detail h4 {
+      margin: 0 0 6px;
+      font-size: 13px;
+    }
+    .subagent-detail ul {
+      margin: 0;
+      padding-left: 18px;
+    }
     .session-title {
       font-family: var(--font-mono);
       font-size: 16px;
@@ -413,6 +426,7 @@
       text-transform: uppercase;
       letter-spacing: 0.04em;
       font-weight: 600;
+      white-space: nowrap;
     }
     table.data td.mono, .mono {
       font-family: var(--font-mono);
@@ -1224,29 +1238,82 @@
       renderVerboseShell(detail.verbose_shell || []);
   }
 
+  function actorWasteCells(actor) {
+    actor = actor || {};
+    return '<td class="mono">' + escapeHtml(String(actor.tool_calls || 0)) + '</td>' +
+      '<td class="mono">' + escapeHtml(String(actor.repeated_read_files || 0)) + '</td>' +
+      '<td class="mono">' + escapeHtml(String(actor.grep_count || 0)) + '</td>' +
+      '<td class="mono">' + escapeHtml(String((actor.waste_signals || []).length)) + '</td>' +
+      '<td class="mono">' + formatImpact(actor.impact) + '</td>';
+  }
+
+  function renderActorWasteDetail(label, actor) {
+    actor = actor || {};
+    var signals = actor.waste_signals || [];
+    var repeated = (actor.hottest_files || []).filter(function (file) {
+      return file.repeated || (file.read_count || 0) > 1;
+    });
+    var noisy = (actor.verbose_shell || []).filter(function (shell) {
+      return (shell.max_output_chars || 0) >= 5000;
+    });
+    if (!signals.length && !repeated.length && !noisy.length) return '';
+    var items = [];
+    if (actor.exploration && actor.exploration.before_first_write) {
+      items.push('Read/Grep before first Write: ' + actor.exploration.before_first_write);
+    }
+    repeated.slice(0, 3).forEach(function (file) {
+      items.push('Re-read ' + (file.path || '') + ' ×' + (file.read_count || 0));
+    });
+    noisy.slice(0, 3).forEach(function (shell) {
+      items.push('Shell ' + (shell.command || '') + ' · ' + (shell.max_output_chars || 0) + ' chars');
+    });
+    signals.forEach(function (signal) {
+      items.push('[' + (signal.severity || 'medium') + '] ' + (signal.message || signal.type || ''));
+    });
+    return '<div class="subagent-detail"><h4>' + escapeHtml(label) + '</h4><ul>' +
+      items.map(function (item) { return '<li>' + escapeHtml(item) + '</li>'; }).join('') +
+      '</ul></div>';
+  }
+
   function renderSubagents(detail) {
     var sub = detail.subagents || {};
     var children = sub.children || [];
     if (!sub.started && !sub.stopped && !children.length) return '';
-    var rows = children.map(function (child) {
+    var rows = '';
+    if (sub.parent) {
+      rows += '<tr>' +
+        '<td>parent</td>' +
+        '<td>parent</td>' +
+        actorWasteCells(sub.parent) +
+        '<td>—</td>' +
+        '<td>Parent work</td>' +
+        '</tr>';
+    }
+    rows += children.map(function (child) {
       return '<tr>' +
         '<td class="mono">' + escapeHtml(shortId(child.id)) + '</td>' +
         '<td>' + escapeHtml(child.type || '—') + '</td>' +
-        '<td class="mono">' + escapeHtml(String(child.tool_calls || 0)) + '</td>' +
+        actorWasteCells(child) +
         '<td>' + escapeHtml(child.status || (child.stopped ? 'stopped' : child.started ? 'started' : '—')) + '</td>' +
         '<td>' + escapeHtml(child.task || '—') + '</td>' +
         '</tr>';
     }).join('');
+    var details = '';
+    if (sub.parent) details += renderActorWasteDetail('Parent', sub.parent);
+    children.forEach(function (child) {
+      details += renderActorWasteDetail((child.type || 'subagent') + ' ' + shortId(child.id), child);
+    });
     var summary = (sub.parent_tool_calls || 0) + ' parent tools · ' +
       (sub.subagent_tool_calls || 0) + ' subagent tools';
     return '<div class="panel"><div class="panel-header">Subagents</div><div class="panel-body">' +
       '<div class="session-sub" style="margin-bottom:10px">' + escapeHtml(summary) +
       (sub.unmeasured ? ' · ' + escapeHtml(String(sub.unmeasured)) + ' without token counts from Cursor' : '') +
-      '</div>' +
+      '. Session waste above includes every actor. This table splits the same signals by parent and subagent.</div>' +
       (rows
-        ? '<div style="overflow:auto"><table class="data"><thead><tr><th>Id</th><th>Type</th><th>Tools</th><th>Status</th><th>Task</th></tr></thead><tbody>' +
+        ? '<div style="overflow:auto"><table class="data"><thead><tr><th>Id</th><th>Type</th><th>Tools</th><th>Re-reads</th><th>Grep</th><th>Waste</th><th>Est. impact</th><th>Status</th><th>Task</th></tr></thead><tbody>' +
           rows + '</tbody></table></div>'
         : '') +
+      details +
       '</div></div>';
   }
 
@@ -1477,18 +1544,27 @@
     function table(side, detail) {
       var children = (detail.subagents && detail.subagents.children) || [];
       if (!children.length) return '';
-      var rows = children.map(function (child) {
+      var rows = '';
+      if (detail.subagents && detail.subagents.parent) {
+        rows += '<tr><td>parent</td><td>parent</td>' + actorWasteCells(detail.subagents.parent) +
+          '<td>Parent work</td></tr>';
+      }
+      rows += children.map(function (child) {
         return '<tr>' +
           '<td class="mono">' + escapeHtml(shortId(child.id)) + '</td>' +
           '<td>' + escapeHtml(child.type || '—') + '</td>' +
-          '<td class="mono">' + escapeHtml(String(child.tool_calls || 0)) + '</td>' +
+          actorWasteCells(child) +
           '<td>' + escapeHtml(child.task || '—') + '</td>' +
           '</tr>';
       }).join('');
+      var details = '';
+      children.forEach(function (child) {
+        details += renderActorWasteDetail((child.type || 'subagent') + ' ' + shortId(child.id), child);
+      });
       return '<div class="panel"><div class="panel-header">' + escapeHtml(side + ' · ' + shortId(detail.session_id) + ' subagents') +
         '</div><div class="panel-body" style="overflow:auto">' +
-        '<table class="data"><thead><tr><th>Id</th><th>Type</th><th>Tools</th><th>Task</th></tr></thead><tbody>' +
-        rows + '</tbody></table></div></div>';
+        '<table class="data"><thead><tr><th>Id</th><th>Type</th><th>Tools</th><th>Re-reads</th><th>Grep</th><th>Waste</th><th>Est. impact</th><th>Task</th></tr></thead><tbody>' +
+        rows + '</tbody></table>' + details + '</div></div>';
     }
     return table('A', a) + table('B', b);
   }

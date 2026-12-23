@@ -299,6 +299,63 @@ function collectTokenMetrics(session) {
 
 function analyzeSession(session, options = {}) {
   const workspaceRoot = options.workspaceRoot || session.workspace_root || null;
+  const activity = analyzeToolActivity(session, { ...options, workspaceRoot });
+  const metrics = collectTokenMetrics(session);
+  const dur = durationMs(session);
+  const turnRows = summarizeTurns(session, activity.turns, activity.callGenerationIds);
+  const measuredTurnCount = metricSourceEvents(session).filter((event) => eventMetrics(event)).length;
+  const promptStats = promptTokenStats({
+    metrics,
+    total_tool_calls: activity.total_tool_calls,
+    total_llm_turns: activity.total_llm_turns,
+    measured_turn_count: measuredTurnCount,
+    turns: turnRows,
+  });
+  const subagents = summarizeSubagents(session);
+  attachActorWaste(session, subagents, { workspaceRoot });
+
+  return {
+    session_id: session.session_id,
+    started_at: session.started_at,
+    ended_at: session.ended_at,
+    duration_ms: dur,
+    duration: formatDuration(dur),
+    models: session.models || [],
+    adapter: session.adapter || null,
+    metrics,
+    measured: Boolean(metrics.measured),
+    estimated_cost: metrics.estimated_cost,
+    estimated_cost_fmt: metrics.measured ? formatCost(metrics.estimated_cost) : 'unmeasured',
+    subagents,
+    total_tool_calls: activity.total_tool_calls,
+    total_llm_turns: activity.total_llm_turns,
+    measured_turn_count: measuredTurnCount,
+    prompt_turns: promptStats.turns,
+    input_tokens_per_turn: promptStats.reliable ? promptStats.tokens_per_turn : 0,
+    input_tokens_per_turn_raw: promptStats.tokens_per_turn,
+    input_tokens_per_turn_reliable: promptStats.reliable,
+    turn_source: activity.turn_source,
+    turns: turnRows,
+    compactions: (session.events || []).filter((event) => event.type === 'compact' || event.event === 'preCompact').length,
+    tools: activity.tools,
+    exploration: activity.exploration,
+    hottest_files: activity.hottest_files,
+    verbose_shell: activity.verbose_shell,
+    write_repeats: activity.write_repeats,
+    grep_count: activity.grep_count,
+    waste_signals: activity.waste_signals,
+    largest_shell_output: activity.largest_shell_output,
+  };
+}
+
+/**
+ * Tool, re-read, shell, and waste analysis for one actor's events.
+ * Session-level calls keep impact estimates bounded to measured totals.
+ * Parent-only and per-subagent calls leave those estimates unbounded, because
+ * Cursor does not report subagent token usage to cap against.
+ */
+function analyzeToolActivity(session, options = {}) {
+  const workspaceRoot = options.workspaceRoot || session.workspace_root || null;
   const tools = {};
   const reads = new Map(); // key: path|offset|limit
   const writes = new Map();
@@ -487,7 +544,9 @@ function analyzeSession(session, options = {}) {
 
   // Cap/scale re-read impacts against real session totals before ranking.
   const allFileReadItems = [...fileReads.values()];
-  boundImpactsToSession(allFileReadItems, sessionCaps);
+  if (options.boundImpacts !== false) {
+    boundImpactsToSession(allFileReadItems, sessionCaps);
+  }
 
   const hottestFiles = allFileReadItems
     .sort((a, b) => {
@@ -541,7 +600,9 @@ function analyzeSession(session, options = {}) {
   }
 
   const allShellItems = [...shellImpactsByCommand.values()];
-  boundImpactsToSession(allShellItems, sessionCaps);
+  if (options.boundImpacts !== false) {
+    boundImpactsToSession(allShellItems, sessionCaps);
+  }
 
   const verboseShell = allShellItems
     .sort((a, b) => {
@@ -576,40 +637,12 @@ function analyzeSession(session, options = {}) {
     tools,
   });
 
-  const dur = durationMs(session);
-  const turnRows = summarizeTurns(session, turns, callGenerationIds);
-  const measuredTurnCount = metricSourceEvents(session).filter((event) => eventMetrics(event)).length;
-  const promptStats = promptTokenStats({
-    metrics,
-    total_tool_calls: totalToolCalls,
-    total_llm_turns: turns.totalTurns,
-    measured_turn_count: measuredTurnCount,
-    turns: turnRows,
-  });
-
   return {
-    session_id: session.session_id,
-    started_at: session.started_at,
-    ended_at: session.ended_at,
-    duration_ms: dur,
-    duration: formatDuration(dur),
-    models: session.models || [],
-    adapter: session.adapter || null,
-    metrics,
-    measured: Boolean(metrics.measured),
-    estimated_cost: metrics.estimated_cost,
-    estimated_cost_fmt: metrics.measured ? formatCost(metrics.estimated_cost) : 'unmeasured',
-    subagents: summarizeSubagents(session),
     total_tool_calls: totalToolCalls,
     total_llm_turns: turns.totalTurns,
-    measured_turn_count: measuredTurnCount,
-    prompt_turns: promptStats.turns,
-    input_tokens_per_turn: promptStats.reliable ? promptStats.tokens_per_turn : 0,
-    input_tokens_per_turn_raw: promptStats.tokens_per_turn,
-    input_tokens_per_turn_reliable: promptStats.reliable,
     turn_source: turns.source,
-    turns: turnRows,
-    compactions: (session.events || []).filter((event) => event.type === 'compact' || event.event === 'preCompact').length,
+    turns,
+    callGenerationIds,
     tools,
     exploration: {
       before_first_write: explorationBefore,
@@ -626,6 +659,7 @@ function analyzeSession(session, options = {}) {
     grep_count: greps.length,
     waste_signals: waste,
     largest_shell_output: verboseShell.length ? verboseShell[0].max_output_chars : 0,
+    repeated_read_files: allFileReadItems.filter((file) => file.repeated || file.read_count > 1).length,
   };
 }
 
@@ -791,7 +825,7 @@ function summarizeSubagents(session) {
     }
   }
 
-  for (const event of session.events || []) {
+  for (const event of collapsePairedShellEvents(session.events || [])) {
     if (event.type === 'subagent_start' || event.event === 'subagentStart') {
       starts.push(event);
       const key = subagentChildKey(event);
@@ -818,9 +852,9 @@ function summarizeSubagents(session) {
       }
     }
     if (!isToolOrShellEvent(event)) continue;
-    if (event.source_conversation_id) {
+    if (event.source_conversation_id || event.subagent_id) {
       subagentToolCalls += 1;
-      const conversationId = String(event.source_conversation_id);
+      const conversationId = String(event.source_conversation_id || event.subagent_id);
       const key =
         event.subagent_id ||
         conversationToChild.get(conversationId) ||
@@ -849,6 +883,104 @@ function summarizeSubagents(session) {
     subagent_tool_calls: subagentToolCalls,
     children: [...children.values()],
   };
+}
+
+function conversationChildMap(session) {
+  const map = new Map();
+  for (const event of session.events || []) {
+    if (event.child_conversation_id && event.subagent_id) {
+      map.set(String(event.child_conversation_id), String(event.subagent_id));
+    }
+  }
+  return map;
+}
+
+function eventChildKey(event, conversationToChild) {
+  if (!event || (!event.source_conversation_id && !event.subagent_id)) return null;
+  if (event.subagent_id) return String(event.subagent_id);
+  const conversationId = String(event.source_conversation_id);
+  return conversationToChild.get(conversationId) || conversationId;
+}
+
+function childMatchesKey(child, key, event) {
+  if (!child || !key) return false;
+  if (String(child.id) === String(key)) return true;
+  if (child.conversation_id && String(child.conversation_id) === String(key)) return true;
+  if (event && event.source_conversation_id && child.conversation_id) {
+    return String(child.conversation_id) === String(event.source_conversation_id);
+  }
+  return false;
+}
+
+function actorImpact(activity) {
+  return sumImpacts(
+    [...(activity.hottest_files || []), ...(activity.verbose_shell || [])]
+      .map((item) => item.impact)
+      .filter(Boolean)
+  );
+}
+
+function actorWasteSummary(session, events, options) {
+  const activity = analyzeToolActivity(
+    {
+      ...session,
+      events: events || [],
+    },
+    { workspaceRoot: options.workspaceRoot, boundImpacts: false }
+  );
+  const impact = actorImpact(activity);
+  return {
+    tool_calls: activity.total_tool_calls,
+    tools: activity.tools,
+    exploration: activity.exploration,
+    grep_count: activity.grep_count,
+    repeated_read_files: activity.repeated_read_files,
+    hottest_files: activity.hottest_files.slice(0, 5),
+    verbose_shell: activity.verbose_shell.slice(0, 5),
+    write_repeats: activity.write_repeats,
+    waste_signals: activity.waste_signals,
+    largest_shell_output: activity.largest_shell_output,
+    est_impact_tokens: impact ? impact.est_total_tokens || 0 : 0,
+    est_impact_cost: impact ? impact.est_cost || 0 : 0,
+    est_impact_cost_fmt: impact ? impact.est_cost_fmt || formatCost(impact.est_cost || 0) : null,
+    impact: impact || null,
+  };
+}
+
+/**
+ * Keep the session-wide waste totals, and also split the same signals across
+ * the parent and each subagent so a folded session still shows who re-read
+ * files, ran noisy commands, or explored before writing.
+ */
+function attachActorWaste(session, subagents, options = {}) {
+  if (!subagents || (!(subagents.children || []).length && !(subagents.subagent_tool_calls > 0))) {
+    return subagents;
+  }
+  const conversationToChild = conversationChildMap(session);
+  const parentEvents = [];
+  const eventsByChild = new Map();
+
+  for (const event of collapsePairedShellEvents(session.events || [])) {
+    if (!isToolOrShellEvent(event)) continue;
+    const key = eventChildKey(event, conversationToChild);
+    if (!key) {
+      parentEvents.push(event);
+      continue;
+    }
+    const child = (subagents.children || []).find((row) => childMatchesKey(row, key, event));
+    const bucket = child ? String(child.id) : String(key);
+    if (!eventsByChild.has(bucket)) eventsByChild.set(bucket, []);
+    eventsByChild.get(bucket).push(event);
+  }
+
+  subagents.parent = actorWasteSummary(session, parentEvents, options);
+  for (const child of subagents.children || []) {
+    const counted = child.tool_calls || 0;
+    const events = eventsByChild.get(String(child.id)) || [];
+    Object.assign(child, actorWasteSummary(session, events, options));
+    if (!child.tool_calls && counted) child.tool_calls = counted;
+  }
+  return subagents;
 }
 
 function mergeImpacts(a, b) {

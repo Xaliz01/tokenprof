@@ -290,4 +290,110 @@ describe('subagent session linking for compare', () => {
     assert.match(cli.stdout, /sess-two/);
     assert.match(cli.stdout, /subagent tools/);
   });
+
+  it('attributes re-reads and waste to the subagent that caused them', () => {
+    const events = [
+      {
+        session_id: 'parent-waste',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Read',
+        path: 'src/parent.ts',
+        ts: '2026-03-01T10:00:00.000Z',
+      },
+      {
+        session_id: 'parent-waste',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'sub-hot',
+        subagent_type: 'explore',
+        task: 'Re-read the widget',
+        ts: '2026-03-01T10:00:01.000Z',
+      },
+      {
+        session_id: 'parent-waste',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'sub-quiet',
+        subagent_type: 'shell',
+        task: 'Run one search',
+        ts: '2026-03-01T10:00:01.500Z',
+      },
+    ];
+    for (let i = 0; i < 4; i += 1) {
+      events.push({
+        session_id: 'parent-waste',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Read',
+        path: 'src/widget.ts',
+        source_conversation_id: 'child-hot',
+        ts: `2026-03-01T10:00:0${2 + i}.000Z`,
+      });
+    }
+    events.push(
+      {
+        session_id: 'parent-waste',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Grep',
+        pattern: 'quiet',
+        source_conversation_id: 'child-quiet',
+        ts: '2026-03-01T10:00:07.000Z',
+      },
+      {
+        session_id: 'parent-waste',
+        type: 'subagent_stop',
+        event: 'subagentStop',
+        subagent_id: 'sub-hot',
+        child_conversation_id: 'child-hot',
+        subagent_type: 'explore',
+        task: 'Re-read the widget',
+        status: 'completed',
+        ts: '2026-03-01T10:00:08.000Z',
+      },
+      {
+        session_id: 'parent-waste',
+        type: 'subagent_stop',
+        event: 'subagentStop',
+        subagent_id: 'sub-quiet',
+        child_conversation_id: 'child-quiet',
+        subagent_type: 'shell',
+        task: 'Run one search',
+        status: 'completed',
+        ts: '2026-03-01T10:00:09.000Z',
+      }
+    );
+    writeSessions(dir, events);
+
+    const session = findSession(loadSessions(dir), 'parent-waste');
+    const analysis = analyzeSession(session, { workspaceRoot: dir });
+    const hot = analysis.subagents.children.find((child) => child.id === 'sub-hot');
+    const quiet = analysis.subagents.children.find((child) => child.id === 'sub-quiet');
+
+    assert.equal(analysis.hottest_files.some((file) => file.path === 'src/widget.ts' && file.read_count === 4), true);
+    assert.equal(analysis.subagents.parent.tool_calls, 1);
+    assert.equal(analysis.subagents.parent.repeated_read_files, 0);
+    assert.equal(hot.tool_calls, 4);
+    assert.equal(hot.repeated_read_files, 1);
+    assert.equal(hot.hottest_files[0].path, 'src/widget.ts');
+    assert.equal(hot.hottest_files[0].read_count, 4);
+    assert.equal(hot.waste_signals.some((signal) => signal.type === 'repeated_reads'), true);
+    assert.equal(quiet.tool_calls, 1);
+    assert.equal(quiet.grep_count, 1);
+    assert.equal(quiet.repeated_read_files, 0);
+    assert.equal(quiet.waste_signals.length, 0);
+
+    const inspect = runCli(['inspect', 'parent-waste'], { cwd: dir });
+    assert.equal(inspect.status, 0, inspect.stderr);
+    assert.match(inspect.stdout, /src\/widget\.ts/);
+    assert.match(inspect.stdout, /sub-hot/);
+    assert.match(inspect.stdout, /repeated_reads|re-read multiple times|Re-read src\/widget\.ts/);
+    assert.match(inspect.stdout, /Parent work/);
+
+    const compare = runCli(['compare', 'parent-waste', 'parent-waste'], { cwd: dir });
+    assert.equal(compare.status, 0, compare.stderr);
+    assert.match(compare.stdout, /waste by actor/);
+    assert.match(compare.stdout, /sub-hot/);
+  });
 });

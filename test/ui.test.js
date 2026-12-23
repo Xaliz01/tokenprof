@@ -132,6 +132,8 @@ describe('tokenprof ui', () => {
     assert.match(res.body, /advise_by_session/);
     assert.match(res.body, /function renderTurns/);
     assert.match(res.body, /function renderSubagents/);
+    assert.match(res.body, /function renderActorWasteDetail/);
+    assert.match(res.body, /Re-reads/);
     assert.match(res.body, /Parent tool calls/);
     assert.match(res.body, /Subagent tool calls/);
     assert.match(res.body, /Subagents started/);
@@ -310,6 +312,10 @@ describe('tokenprof ui', () => {
       assert.equal(data.sessions[0].subagents.started, 1);
       assert.equal(data.sessions[0].subagents.subagent_tool_calls, 1);
       assert.equal(data.details['parent-ui'].subagents.children.length, 1);
+      assert.equal(data.details['parent-ui'].subagents.parent.tool_calls, 1);
+      assert.equal(data.details['parent-ui'].subagents.children[0].tool_calls, 1);
+      assert.equal(data.details['parent-ui'].subagents.children[0].grep_count, 1);
+      assert.ok(Array.isArray(data.details['parent-ui'].subagents.children[0].waste_signals));
       assert.equal(data.details['child-ui'], undefined);
     } finally {
       if (foldStarted) await foldStarted.close();

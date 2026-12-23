@@ -235,18 +235,24 @@ function formatInspect(analysis, options = {}) {
       )
     );
     const children = sub.children || [];
-    if (children.length) {
+    if (children.length || sub.parent) {
       lines.push(h3('Subagents'));
-      const childRows = children.map((child) => [
-        shortId(child.id),
-        child.type || '-',
-        String(child.tool_calls || 0),
-        child.duration_ms != null ? formatMs(child.duration_ms) : '-',
-        child.status || (child.stopped ? 'stopped' : child.started ? 'started' : '-'),
-        truncate(child.task || '-', 48),
-      ]);
-      const childHeaders = ['Id', 'Type', 'Tools', 'Duration', 'Status', 'Task'];
-      lines.push(options.md ? mdTable(childHeaders, childRows) : terminalTable(childHeaders, childRows));
+      const actorRows = [];
+      if (sub.parent) {
+        actorRows.push(formatActorWasteRow('parent', sub.parent, 'Parent work'));
+      }
+      for (const child of children) {
+        actorRows.push(
+          formatActorWasteRow(shortId(child.id), child, truncate(child.task || child.type || '-', 36))
+        );
+      }
+      const actorHeaders = ['Actor', 'Tools', 'Re-reads', 'Grep', 'Waste', 'Est. impact', 'Detail'];
+      lines.push(options.md ? mdTable(actorHeaders, actorRows) : terminalTable(actorHeaders, actorRows));
+      if (sub.parent) lines.push(...formatActorWasteDetail('Parent', sub.parent, options, h3, bullet));
+      for (const child of children) {
+        const label = `${child.type || 'subagent'} ${shortId(child.id)}`;
+        lines.push(...formatActorWasteDetail(label, child, options, h3, bullet));
+      }
     }
   }
 
@@ -337,6 +343,8 @@ function formatCompare(comparison, options = {}) {
   const composition = [
     formatCompareComposition('A', comparison.session_a, comparison.subagents_a),
     formatCompareComposition('B', comparison.session_b, comparison.subagents_b),
+    ...formatCompareSubagentWaste('A', comparison.session_a, comparison.subagents_a),
+    ...formatCompareSubagentWaste('B', comparison.session_b, comparison.subagents_b),
   ].filter(Boolean);
 
   if (options.md) {
@@ -376,6 +384,68 @@ function formatCompareComposition(side, sessionId, subagents) {
     `${(started || children.length) === 1 ? '' : 's'}${types}` +
     ` · ${sub.parent_tool_calls || 0} parent tools · ${sub.subagent_tool_calls || 0} subagent tools`
   );
+}
+
+function formatActorWasteRow(id, actor, detail) {
+  const wasteCount = (actor.waste_signals || []).length;
+  return [
+    id,
+    String(actor.tool_calls || 0),
+    String(actor.repeated_read_files || 0),
+    String(actor.grep_count || 0),
+    String(wasteCount),
+    formatImpactCell(actor.impact),
+    detail || '-',
+  ];
+}
+
+function formatActorWasteDetail(label, actor, options, h3, bullet) {
+  const signals = actor.waste_signals || [];
+  const repeated = (actor.hottest_files || []).filter((file) => file.repeated || file.read_count > 1);
+  const noisy = (actor.verbose_shell || []).filter((shell) => (shell.max_output_chars || 0) >= 5000);
+  if (!signals.length && !repeated.length && !noisy.length) return [];
+  const lines = [h3(label)];
+  const before = actor.exploration && actor.exploration.before_first_write;
+  if (before) {
+    lines.push(bullet(`Read/Grep before first Write: ${before}`));
+  }
+  for (const file of repeated.slice(0, 3)) {
+    lines.push(bullet(`Re-read ${file.path} ×${file.read_count}${file.impact ? ` (${formatImpactCell(file.impact)})` : ''}`));
+  }
+  for (const shell of noisy.slice(0, 3)) {
+    lines.push(
+      bullet(
+        `Shell ${truncate(shell.command, 48)} · ${shell.max_output_chars} chars` +
+          (shell.impact ? ` (${formatImpactCell(shell.impact)})` : '')
+      )
+    );
+  }
+  for (const signal of signals) {
+    lines.push(bullet(`[${signal.severity}] ${signal.message}`));
+  }
+  return lines;
+}
+
+function formatCompareSubagentWaste(side, sessionId, subagents) {
+  const sub = subagents || {};
+  const children = sub.children || [];
+  if (!children.length && !sub.parent) return [];
+  const lines = [`${side} ${shortId(sessionId)} waste by actor`];
+  if (sub.parent) {
+    lines.push(
+      `  parent: ${sub.parent.tool_calls || 0} tools · ${sub.parent.repeated_read_files || 0} re-read files · ` +
+        `${(sub.parent.waste_signals || []).length} waste · ${formatImpactCell(sub.parent.impact)}`
+    );
+  }
+  for (const child of children) {
+    lines.push(
+      `  ${shortId(child.id)} ${child.type || 'subagent'}: ${child.tool_calls || 0} tools · ` +
+        `${child.repeated_read_files || 0} re-read files · ${(child.waste_signals || []).length} waste · ` +
+        `${formatImpactCell(child.impact)}` +
+        (child.task ? ` · ${truncate(child.task, 40)}` : '')
+    );
+  }
+  return lines;
 }
 
 function formatAdvise(advice, options = {}) {
