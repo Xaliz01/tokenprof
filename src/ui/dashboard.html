@@ -1340,7 +1340,7 @@
       metric('Input tokens', a.metrics && a.metrics.input_tokens, b.metrics && b.metrics.input_tokens, 'tokens', false) +
       metric('Cache hit', a.metrics && a.metrics.cache_read_share_pct, b.metrics && b.metrics.cache_read_share_pct, 'pct', true) +
       metric('Tool calls', a.total_tool_calls, b.total_tool_calls, 'num', false) +
-      metric('Reads before first write', a.exploration && a.exploration.before_pct, b.exploration && b.exploration.before_pct, 'pct', false) +
+      metric('Reads before first write', a.exploration && a.exploration.before_first_write, b.exploration && b.exploration.before_first_write, 'num', false) +
       metric('Waste signals', (a.waste_signals || []).length, (b.waste_signals || []).length, 'num', false) +
       '</tbody></table></div></div>';
     loadCompareVerdict(a.session_id, b.session_id);
@@ -1359,6 +1359,8 @@
     if (name === 'largest_shell_output') return 'Largest shell output';
     if (name === 'hottest_reads') return 'Hottest re-reads';
     if (name === 'exploration_before_pct') return 'Exploration before first write';
+    if (name === 'exploration_before_write') return 'Reads before first write';
+    if (name === 'input_tokens_per_turn') return 'Input tokens per turn';
     return name;
   }
 

@@ -1,6 +1,5 @@
 'use strict';
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { resolveWorkspaceRoot } = require('./workspace');
 const { readEvents, groupSessions, recentSessions } = require('./storage');
@@ -10,7 +9,7 @@ const {
   redactProjectConventions,
 } = require('./project-conventions');
 const { readBenchConfig, readBenchRuns, summarizeBench } = require('./bench');
-const { checkProposedRule } = require('./rule-check');
+const { collectExistingRuleChecks } = require('./rule-check');
 
 function loadBenchTaskIds(workspaceRoot) {
   try {
@@ -46,24 +45,7 @@ function buildUiLoop(options = {}) {
     benchTasks: loadBenchTaskIds(workspaceRoot),
   });
 
-  const ruleChecks = [];
-  for (const file of discovered.existing_agent_files || []) {
-    const rel = typeof file === 'string' ? file : file.path;
-    if (!isRuleFile(rel)) continue;
-    let text = '';
-    try {
-      text = fs.readFileSync(path.join(workspaceRoot, rel), 'utf8');
-    } catch {
-      continue;
-    }
-    const result = checkProposedRule(text, discovered);
-    ruleChecks.push({
-      path: rel,
-      ok: result.ok,
-      chars: result.chars,
-      issues: result.issues,
-    });
-  }
+  const ruleChecks = collectExistingRuleChecks(workspaceRoot);
 
   const bench = summarizeBench(readBenchRuns(workspaceRoot));
   const forceRedact = Boolean(options.redact);

@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 const MAX_RULE_CHARS = 2500;
 
 function commandNeedles(conventions) {
@@ -64,6 +67,51 @@ function checkProposedRule(text, conventions = null) {
   };
 }
 
+/**
+ * Quality gate for rules that already live in the repo.
+ * Existing architecture notes are not required to mention a test command.
+ */
+function checkExistingRule(text) {
+  return checkProposedRule(text, null);
+}
+
+function listCursorRuleFiles(workspaceRoot) {
+  const found = [];
+  if (!workspaceRoot) return found;
+  const rulesDir = path.join(workspaceRoot, '.cursor', 'rules');
+  try {
+    if (!fs.existsSync(rulesDir) || !fs.statSync(rulesDir).isDirectory()) return found;
+    for (const name of fs.readdirSync(rulesDir).sort()) {
+      if (name.endsWith('.mdc') || name.endsWith('.md')) {
+        found.push(`.cursor/rules/${name}`);
+      }
+    }
+  } catch {
+    return found;
+  }
+  return found;
+}
+
+function collectExistingRuleChecks(workspaceRoot) {
+  const checks = [];
+  for (const rel of listCursorRuleFiles(workspaceRoot)) {
+    let text = '';
+    try {
+      text = fs.readFileSync(path.join(workspaceRoot, rel), 'utf8');
+    } catch {
+      continue;
+    }
+    const result = checkExistingRule(text);
+    checks.push({
+      path: rel,
+      ok: result.ok,
+      chars: result.chars,
+      issues: result.issues,
+    });
+  }
+  return checks;
+}
+
 function formatRuleCheck(result) {
   const lines = ['tokenprof optimize --check-rule', ''];
   lines.push(result.ok ? 'PASS' : 'FAIL');
@@ -80,5 +128,8 @@ function formatRuleCheck(result) {
 module.exports = {
   MAX_RULE_CHARS,
   checkProposedRule,
+  checkExistingRule,
+  listCursorRuleFiles,
+  collectExistingRuleChecks,
   formatRuleCheck,
 };
