@@ -16,7 +16,7 @@ const { ingestCommand } = require('./commands/ingest');
 const USAGE = `tokenprof — local-first token profiler for AI coding agents
 
 Usage:
-  tokenprof init [--local] [--command <cmd>] [--adapter cursor|claude-code]
+  tokenprof init [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
   tokenprof uninstall [--adapter cursor|claude-code]
   tokenprof ingest [--adapter claude-code|codex]
   tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]
@@ -33,8 +33,9 @@ Usage:
   tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
 
 Options:
-  --local          Install hooks using <process.execPath> <absolute bin path>
-  --command <cmd>  Custom hook invocation command (overrides --local)
+  --local          Alias for the default pinned install (kept for compatibility)
+  --global         Install hooks as "tokenprof hook" (requires tokenprof on PATH)
+  --command <cmd>  Custom hook invocation command (overrides --local/--global)
   --adapter <id>   cursor (default), claude-code, or codex
   --root <dir>     Explicit workspace root for hook ingestion (embedded by init)
   --task <id>      Task id for mark, check, compare, bench record, and optimize --verdict
@@ -122,6 +123,7 @@ function parseArgs(argv, options = {}) {
   const result = {
     _: [],
     local: false,
+    global: false,
     redact: false,
     md: false,
     json: false,
@@ -220,6 +222,9 @@ function assignFlag(result, key, value) {
   switch (key) {
     case 'local':
       result.local = Boolean(value);
+      break;
+    case 'global':
+      result.global = Boolean(value);
       break;
     case 'redact':
       result.redact = Boolean(value);
