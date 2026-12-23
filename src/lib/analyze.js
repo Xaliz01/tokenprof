@@ -719,18 +719,135 @@ function hasTokenUsage(metrics) {
     .some((key) => Number(metrics[key]) > 0);
 }
 
+function isToolOrShellEvent(event) {
+  const isTool =
+    event.type === 'tool' ||
+    event.event === 'postToolUse' ||
+    (event.tool && event.event !== 'stop' && event.type !== 'subagent_start' && event.type !== 'subagent_stop');
+  const isShell = event.type === 'shell' || event.event === 'afterShellExecution';
+  return Boolean(isTool || isShell);
+}
+
+function mergeOrphanChildToolRows(children) {
+  const rows = [...children.values()];
+  const lifecycle = rows.filter((child) => child.started || child.stopped);
+  const orphans = rows.filter((child) => !child.started && !child.stopped && child.tool_calls);
+  for (const orphan of orphans) {
+    const start = orphan.first_tool_at ? Date.parse(orphan.first_tool_at) : NaN;
+    const end = orphan.last_tool_at ? Date.parse(orphan.last_tool_at) : start;
+    const matches = lifecycle.filter((child) => {
+      if (child.tool_calls) return false;
+      const windowStart = child.started_at ? Date.parse(child.started_at) - 2000 : -Infinity;
+      const windowEnd = child.stopped_at ? Date.parse(child.stopped_at) + 5000 : Infinity;
+      if (Number.isNaN(start)) return lifecycle.length === 1;
+      return start >= windowStart && (Number.isNaN(end) ? start : end) <= windowEnd;
+    });
+    if (matches.length !== 1) continue;
+    const target = matches[0];
+    target.tool_calls += orphan.tool_calls;
+    if (!target.conversation_id) target.conversation_id = orphan.conversation_id || orphan.id;
+    children.delete(orphan.id);
+  }
+}
+
+function subagentChildKey(event) {
+  return (
+    event.subagent_id ||
+    event.source_conversation_id ||
+    event.child_conversation_id ||
+    null
+  );
+}
+
 function summarizeSubagents(session) {
   const starts = [];
   const stops = [];
-  for (const event of session.events || []) {
-    if (event.type === 'subagent_start' || event.event === 'subagentStart') starts.push(event);
-    if (event.type === 'subagent_stop' || event.event === 'subagentStop') stops.push(event);
+  const children = new Map();
+
+  function ensureChild(id) {
+    const key = String(id);
+    if (!children.has(key)) {
+      children.set(key, {
+        id: key,
+        type: null,
+        task: null,
+        status: null,
+        duration_ms: null,
+        tool_calls: 0,
+        started: false,
+        stopped: false,
+      });
+    }
+    return children.get(key);
   }
+
+  let parentToolCalls = 0;
+  let subagentToolCalls = 0;
+  const conversationToChild = new Map();
+
+  for (const event of session.events || []) {
+    if (event.child_conversation_id && event.subagent_id) {
+      conversationToChild.set(String(event.child_conversation_id), String(event.subagent_id));
+    }
+  }
+
+  for (const event of session.events || []) {
+    if (event.type === 'subagent_start' || event.event === 'subagentStart') {
+      starts.push(event);
+      const key = subagentChildKey(event);
+      if (key) {
+        const child = ensureChild(key);
+        child.started = true;
+        if (event.subagent_type) child.type = event.subagent_type;
+        if (event.task) child.task = event.task;
+        if (event.ts) child.started_at = event.ts;
+      }
+    }
+    if (event.type === 'subagent_stop' || event.event === 'subagentStop') {
+      stops.push(event);
+      const key = subagentChildKey(event);
+      if (key) {
+        const child = ensureChild(key);
+        child.stopped = true;
+        if (event.subagent_type) child.type = event.subagent_type;
+        if (event.task) child.task = event.task;
+        if (event.status) child.status = event.status;
+        if (event.duration_ms != null) child.duration_ms = Number(event.duration_ms) || 0;
+        if (event.child_conversation_id) child.conversation_id = event.child_conversation_id;
+        if (event.ts) child.stopped_at = event.ts;
+      }
+    }
+    if (!isToolOrShellEvent(event)) continue;
+    if (event.source_conversation_id) {
+      subagentToolCalls += 1;
+      const conversationId = String(event.source_conversation_id);
+      const key =
+        event.subagent_id ||
+        conversationToChild.get(conversationId) ||
+        conversationId;
+      const child = ensureChild(key);
+      child.tool_calls += 1;
+      if (event.subagent_type && !child.type) child.type = event.subagent_type;
+      child.conversation_id = conversationId;
+      if (event.ts) {
+        if (!child.first_tool_at) child.first_tool_at = event.ts;
+        child.last_tool_at = event.ts;
+      }
+    } else {
+      parentToolCalls += 1;
+    }
+  }
+
+  mergeOrphanChildToolRows(children);
+
   return {
     started: starts.length,
     stopped: stops.length,
     unmeasured: stops.filter((event) => !eventMetrics(event)).length,
     types: [...new Set([...starts, ...stops].map((event) => event.subagent_type).filter(Boolean))],
+    parent_tool_calls: parentToolCalls,
+    subagent_tool_calls: subagentToolCalls,
+    children: [...children.values()],
   };
 }
 
@@ -848,6 +965,13 @@ function summarizeForReport(analysis) {
     total_tool_calls: analysis.total_tool_calls,
     tools: analysis.tools,
     waste_signals: analysis.waste_signals.map((s) => s.message),
+    subagents: analysis.subagents || {
+      started: 0,
+      stopped: 0,
+      parent_tool_calls: analysis.total_tool_calls || 0,
+      subagent_tool_calls: 0,
+      children: [],
+    },
   };
 }
 
@@ -867,6 +991,9 @@ function compareSessions(a, b) {
     { key: 'exploration_before', label: 'Exploration before first Write', path: 'exploration.before_first_write' },
     { key: 'largest_shell', label: 'Largest shell output (chars)', path: 'largest_shell_output' },
     { key: 'duration_ms', label: 'Duration (ms)' },
+    { key: 'subagents_started', label: 'Subagents started', path: 'subagents.started' },
+    { key: 'parent_tool_calls', label: 'Parent tool calls', path: 'subagents.parent_tool_calls' },
+    { key: 'subagent_tool_calls', label: 'Subagent tool calls', path: 'subagents.subagent_tool_calls' },
   ];
 
   function get(obj, field) {
@@ -898,6 +1025,8 @@ function compareSessions(a, b) {
     session_b: b.session_id,
     models_a: a.models,
     models_b: b.models,
+    subagents_a: a.subagents || null,
+    subagents_b: b.subagents || null,
     rows,
   };
 }

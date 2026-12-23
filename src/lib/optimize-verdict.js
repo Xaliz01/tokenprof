@@ -1,7 +1,7 @@
 'use strict';
 
 const { resolveWorkspaceRoot } = require('./workspace');
-const { readEvents, groupSessions, findSession } = require('./storage');
+const { readEvents, groupLinkedSessions, findSession } = require('./storage');
 const { readEventsFromFile, resolveSessionsFile } = require('./ui-data');
 const {
   analyzeSession,
@@ -56,7 +56,7 @@ function buildOptimizeVerdict(options = {}) {
   });
   const sessionsFile = resolveSessionsFile(workspaceRoot, options.file);
   const events = options.file ? readEventsFromFile(sessionsFile) : readEvents(workspaceRoot);
-  const sessions = groupSessions(events);
+  const sessions = groupLinkedSessions(events, workspaceRoot);
   const before = findSession(sessions, options.before);
   const after = findSession(sessions, options.after);
   if (!before) {

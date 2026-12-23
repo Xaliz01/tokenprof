@@ -131,6 +131,11 @@ describe('tokenprof ui', () => {
     assert.match(res.body, /All sessions/);
     assert.match(res.body, /advise_by_session/);
     assert.match(res.body, /function renderTurns/);
+    assert.match(res.body, /function renderSubagents/);
+    assert.match(res.body, /Parent tool calls/);
+    assert.match(res.body, /Subagent tool calls/);
+    assert.match(res.body, /Subagents started/);
+    assert.match(res.body, /Subagent conversations are folded into the parent/);
     assert.match(res.body, /panel-header">Turns/);
     assert.match(res.body, /Before and after the first write/);
     assert.match(res.body, /compare-summary/);
@@ -174,6 +179,7 @@ describe('tokenprof ui', () => {
       'aggregate advise bottlenecks list concerned sessions'
     );
     assert.ok(data.overview.total_sessions >= 2);
+    assert.ok(data.sessions.every((session) => session.subagents && Array.isArray(session.subagents.children)));
     assert.equal(data.sessions[0].outcome.marked, false);
     assert.ok(data.loop);
     assert.ok(data.loop.conventions);
@@ -246,6 +252,68 @@ describe('tokenprof ui', () => {
       }
     } finally {
       rmTemp(emptyDir);
+    }
+  });
+
+  it('folds subagent conversations into parent sessions for the dashboard', async () => {
+    const foldDir = makeTempWorkspace('tokenprof-ui-fold-');
+    writeSessions(foldDir, [
+      {
+        session_id: 'parent-ui',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Read',
+        path: 'src/a.ts',
+        ts: '2026-03-01T10:00:00.000Z',
+      },
+      {
+        session_id: 'parent-ui',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'task-ui',
+        subagent_type: 'explore',
+        task: 'Explore UI',
+        ts: '2026-03-01T10:00:02.000Z',
+      },
+      {
+        session_id: 'child-ui',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Grep',
+        pattern: 'login',
+        ts: '2026-03-01T10:00:04.000Z',
+      },
+      {
+        session_id: 'parent-ui',
+        type: 'subagent_stop',
+        event: 'subagentStop',
+        subagent_id: 'task-ui',
+        subagent_type: 'explore',
+        child_conversation_id: 'child-ui',
+        task: 'Explore UI',
+        status: 'completed',
+        ts: '2026-03-01T10:00:08.000Z',
+      },
+    ]);
+    let foldStarted;
+    try {
+      foldStarted = await startUiServer({
+        port: 0,
+        portExplicit: true,
+        root: foldDir,
+        cwd: foldDir,
+      });
+      const res = await httpGet(foldStarted.url + '/api/data');
+      const data = JSON.parse(res.body);
+      assert.equal(data.sessions.length, 1);
+      assert.equal(data.sessions[0].session_id, 'parent-ui');
+      assert.equal(data.sessions[0].subagents.started, 1);
+      assert.equal(data.sessions[0].subagents.subagent_tool_calls, 1);
+      assert.equal(data.details['parent-ui'].subagents.children.length, 1);
+      assert.equal(data.details['child-ui'], undefined);
+    } finally {
+      if (foldStarted) await foldStarted.close();
+      rmTemp(foldDir);
     }
   });
 

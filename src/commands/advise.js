@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { resolveWorkspaceRoot, toRepoRelativePath } = require('../lib/workspace');
-const { readEvents, groupSessions, recentSessions } = require('../lib/storage');
+const { loadSessions, recentSessions } = require('../lib/storage');
 const { analyzeSession, adviseFromSessions } = require('../lib/analyze');
 const { formatAdvise } = require('../lib/format');
 const { createRedactor } = require('../lib/redact');
@@ -10,7 +10,7 @@ const { resolveOutputTarget, writeCommandOutput } = require('../lib/output');
 
 async function adviseCommand(args) {
   const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
-  const sessions = recentSessions(groupSessions(readEvents(workspaceRoot)), args.last ?? 10);
+  const sessions = recentSessions(loadSessions(workspaceRoot), args.last ?? 10);
   let analyses = sessions.map((s) => analyzeSession(s, { workspaceRoot }));
 
   const target = resolveOutputTarget(args, { command: 'advise', workspaceRoot });

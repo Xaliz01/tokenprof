@@ -259,6 +259,14 @@
       font-weight: 500;
       padding: 0;
     }
+    .subagent-pill {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
     .session-title {
       font-family: var(--font-mono);
       font-size: 16px;
@@ -664,6 +672,7 @@
             <select id="compareB"></select>
           </label>
         </div>
+        <p class="status-line">Compare parent sessions. Subagent conversations are folded into the parent that launched them.</p>
         <div class="compare-grid" id="compareGrid"></div>
       </section>
 
@@ -1045,6 +1054,8 @@
       var models = (s.models || []).join(', ') || '—';
       var waste = Number(s.waste_count) || 0;
       var wasteLabel = waste === 1 ? '1 waste signal' : waste + ' waste signals';
+      var subCount = Number(s.subagents && s.subagents.started) || 0;
+      var subLabel = subCount === 1 ? '1 subagent' : subCount + ' subagents';
       return '<li><button type="button" class="session-item' + selected +
         '" data-session-id="' + escapeHtml(s.session_id) + '">' +
         '<div class="session-row">' +
@@ -1054,6 +1065,7 @@
         '<div class="session-meta">' +
         outcomePill(s.outcome) +
         '<span class="waste-pill' + (waste ? '' : ' none') + '">' + escapeHtml(waste ? wasteLabel : 'No waste') + '</span>' +
+        (subCount ? '<span class="subagent-pill">' + escapeHtml(subLabel) + '</span>' : '') +
         '<span ' + (s.measured === false ? '' : tokenTip(s.input_tokens)) + '>' + escapeHtml(s.measured === false ? 'unmeasured' : formatCompactTokens(s.input_tokens) + ' in') + '</span>' +
         '<span>' + escapeHtml(String(s.total_tool_calls || 0)) + ' tools</span>' +
         '</div>' +
@@ -1204,11 +1216,38 @@
     el.sessionDetail.innerHTML =
       header +
       renderWaste(detail.waste_signals || []) +
+      renderSubagents(detail) +
       renderTurns(detail) +
       renderExploration(detail.exploration || {}) +
       renderToolBreakdown(detail.tools || {}) +
       renderHotFiles(detail.hottest_files || []) +
       renderVerboseShell(detail.verbose_shell || []);
+  }
+
+  function renderSubagents(detail) {
+    var sub = detail.subagents || {};
+    var children = sub.children || [];
+    if (!sub.started && !sub.stopped && !children.length) return '';
+    var rows = children.map(function (child) {
+      return '<tr>' +
+        '<td class="mono">' + escapeHtml(shortId(child.id)) + '</td>' +
+        '<td>' + escapeHtml(child.type || '—') + '</td>' +
+        '<td class="mono">' + escapeHtml(String(child.tool_calls || 0)) + '</td>' +
+        '<td>' + escapeHtml(child.status || (child.stopped ? 'stopped' : child.started ? 'started' : '—')) + '</td>' +
+        '<td>' + escapeHtml(child.task || '—') + '</td>' +
+        '</tr>';
+    }).join('');
+    var summary = (sub.parent_tool_calls || 0) + ' parent tools · ' +
+      (sub.subagent_tool_calls || 0) + ' subagent tools';
+    return '<div class="panel"><div class="panel-header">Subagents</div><div class="panel-body">' +
+      '<div class="session-sub" style="margin-bottom:10px">' + escapeHtml(summary) +
+      (sub.unmeasured ? ' · ' + escapeHtml(String(sub.unmeasured)) + ' without token counts from Cursor' : '') +
+      '</div>' +
+      (rows
+        ? '<div style="overflow:auto"><table class="data"><thead><tr><th>Id</th><th>Type</th><th>Tools</th><th>Status</th><th>Task</th></tr></thead><tbody>' +
+          rows + '</tbody></table></div>'
+        : '') +
+      '</div></div>';
   }
 
   function renderTurns(detail) {
@@ -1244,8 +1283,10 @@
   function fillCompareSelects(sessions) {
     var opts = sessions.map(function (s) {
       var outcome = s.outcome && s.outcome.success === true ? 'pass' : s.outcome && s.outcome.success === false ? 'fail' : 'unmarked';
+      var subCount = Number(s.subagents && s.subagents.started) || 0;
+      var subBit = subCount ? ' · ' + subCount + ' subagent' + (subCount === 1 ? '' : 's') : '';
       return '<option value="' + escapeHtml(s.session_id) + '">' +
-        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + ' · ' + outcome) +
+        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + subBit + ' · ' + outcome) +
         '</option>';
     }).join('');
     var prevA = el.compareA.value;
@@ -1330,6 +1371,7 @@
     el.compareGrid.innerHTML =
       '<div id="compareVerdict" class="verdict-banner"><div class="verdict-title">Checking success-gated verdict…</div></div>' +
       '<p class="compare-summary">' + escapeHtml(compareVerdict(a, b)) + '</p>' +
+      compareCompositionHtml(a, b) +
       '<div class="panel"><div class="panel-body" style="overflow:auto">' +
       '<table class="data compare-table"><thead><tr>' +
       '<th>Metric</th><th class="num">A · ' + escapeHtml(shortId(a.session_id)) + '</th>' +
@@ -1340,9 +1382,13 @@
       metric('Input tokens', a.metrics && a.metrics.input_tokens, b.metrics && b.metrics.input_tokens, 'tokens', false) +
       metric('Cache hit', a.metrics && a.metrics.cache_read_share_pct, b.metrics && b.metrics.cache_read_share_pct, 'pct', true) +
       metric('Tool calls', a.total_tool_calls, b.total_tool_calls, 'num', false) +
+      metric('Parent tool calls', a.subagents && a.subagents.parent_tool_calls, b.subagents && b.subagents.parent_tool_calls, 'num', false) +
+      metric('Subagent tool calls', a.subagents && a.subagents.subagent_tool_calls, b.subagents && b.subagents.subagent_tool_calls, 'num', false) +
+      metric('Subagents started', a.subagents && a.subagents.started, b.subagents && b.subagents.started, 'num', false) +
       metric('Reads before first write', a.exploration && a.exploration.before_first_write, b.exploration && b.exploration.before_first_write, 'num', false) +
       metric('Waste signals', (a.waste_signals || []).length, (b.waste_signals || []).length, 'num', false) +
-      '</tbody></table></div></div>';
+      '</tbody></table></div></div>' +
+      compareSubagentTables(a, b);
     loadCompareVerdict(a.session_id, b.session_id);
   }
 
@@ -1411,6 +1457,42 @@
       });
   }
 
+  function compareCompositionHtml(a, b) {
+    function line(side, detail) {
+      var sub = detail.subagents || {};
+      var started = Number(sub.started) || 0;
+      if (!started && !(sub.subagent_tool_calls > 0)) {
+        return side + ' ' + shortId(detail.session_id) + ': no subagents';
+      }
+      var types = (sub.types || []).length ? ' (' + sub.types.join(', ') + ')' : '';
+      return side + ' ' + shortId(detail.session_id) + ': ' + started + ' subagent' +
+        (started === 1 ? '' : 's') + types + ' · ' +
+        (sub.parent_tool_calls || 0) + ' parent tools · ' +
+        (sub.subagent_tool_calls || 0) + ' subagent tools';
+    }
+    return '<p class="compare-summary">' + escapeHtml(line('A', a)) + '<br>' + escapeHtml(line('B', b)) + '</p>';
+  }
+
+  function compareSubagentTables(a, b) {
+    function table(side, detail) {
+      var children = (detail.subagents && detail.subagents.children) || [];
+      if (!children.length) return '';
+      var rows = children.map(function (child) {
+        return '<tr>' +
+          '<td class="mono">' + escapeHtml(shortId(child.id)) + '</td>' +
+          '<td>' + escapeHtml(child.type || '—') + '</td>' +
+          '<td class="mono">' + escapeHtml(String(child.tool_calls || 0)) + '</td>' +
+          '<td>' + escapeHtml(child.task || '—') + '</td>' +
+          '</tr>';
+      }).join('');
+      return '<div class="panel"><div class="panel-header">' + escapeHtml(side + ' · ' + shortId(detail.session_id) + ' subagents') +
+        '</div><div class="panel-body" style="overflow:auto">' +
+        '<table class="data"><thead><tr><th>Id</th><th>Type</th><th>Tools</th><th>Task</th></tr></thead><tbody>' +
+        rows + '</tbody></table></div></div>';
+    }
+    return table('A', a) + table('B', b);
+  }
+
   function compareVerdict(a, b) {
     var costA = Number(a.estimated_cost) || 0;
     var costB = Number(b.estimated_cost) || 0;
@@ -1431,8 +1513,10 @@
     var prev = state.adviseSessionId || '';
     var newestFirst = (sessions || []).slice().reverse();
     el.adviseSession.innerHTML = '<option value="">All sessions</option>' + newestFirst.map(function (s) {
+      var subCount = Number(s.subagents && s.subagents.started) || 0;
+      var subBit = subCount ? ' · ' + subCount + ' subagent' + (subCount === 1 ? '' : 's') : '';
       return '<option value="' + escapeHtml(s.session_id) + '">' +
-        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost))) +
+        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + subBit) +
         '</option>';
     }).join('');
     if (prev && newestFirst.some(function (s) { return s.session_id === prev; })) {

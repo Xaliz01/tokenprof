@@ -1,0 +1,293 @@
+'use strict';
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { makeTempWorkspace, rmTemp, runCli, writeSessions } = require('./helpers');
+const { readEvents, loadSessions, findSession } = require('../src/lib/storage');
+const { analyzeSession, compareSessions } = require('../src/lib/analyze');
+const { readSubagentMap } = require('../src/lib/subagents');
+const { formatCompare } = require('../src/lib/format');
+
+function hook(dir, event, payload) {
+  return runCli(['hook', event, '--root', dir], {
+    cwd: dir,
+    input: JSON.stringify(payload),
+  });
+}
+
+describe('subagent session linking for compare', () => {
+  let dir;
+
+  beforeEach(() => {
+    dir = makeTempWorkspace('tokenprof-subcmp-');
+  });
+
+  afterEach(() => {
+    rmTemp(dir);
+  });
+
+  it('folds a real Cursor child conversation onto the parent after subagentStop', () => {
+    hook(dir, 'postToolUse', {
+      conversation_id: 'parent-a',
+      generation_id: 'gen-parent',
+      tool_name: 'Read',
+      tool_input: { path: 'README.md' },
+      workspace_root: dir,
+    });
+    hook(dir, 'subagentStart', {
+      conversation_id: 'parent-a',
+      parent_conversation_id: 'parent-a',
+      generation_id: 'parent-a',
+      session_id: 'parent-a',
+      subagent_id: 'tool-task-1',
+      tool_call_id: 'tool-task-1',
+      subagent_type: 'explore',
+      task: 'Explore auth',
+      workspace_root: dir,
+    });
+    hook(dir, 'postToolUse', {
+      conversation_id: 'child-a',
+      generation_id: 'gen-child',
+      tool_name: 'Grep',
+      tool_input: { pattern: 'login' },
+      workspace_root: dir,
+    });
+    hook(dir, 'subagentStop', {
+      conversation_id: 'parent-a',
+      parent_conversation_id: 'parent-a',
+      subagent_id: 'tool-task-1',
+      subagent_type: 'explore',
+      child_conversation_id: 'child-a',
+      status: 'completed',
+      duration_ms: 1200,
+      task: 'Explore auth',
+      workspace_root: dir,
+    });
+
+    const map = readSubagentMap(dir);
+    assert.equal(map['child-a'], 'parent-a');
+    assert.equal(map['tool-task-1'], 'parent-a');
+
+    const sessions = loadSessions(dir);
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].session_id, 'parent-a');
+    assert.equal(findSession(sessions, 'child-a').session_id, 'parent-a');
+
+    const analysis = analyzeSession(sessions[0], { workspaceRoot: dir });
+    assert.equal(analysis.subagents.started, 1);
+    assert.equal(analysis.subagents.parent_tool_calls, 1);
+    assert.equal(analysis.subagents.subagent_tool_calls, 1);
+    assert.equal(analysis.subagents.children.length, 1);
+    assert.equal(analysis.subagents.children[0].tool_calls, 1);
+    assert.equal(analysis.tools.Read, 1);
+    assert.equal(analysis.tools.Grep, 1);
+
+    const report = runCli(['report'], { cwd: dir });
+    assert.equal(report.status, 0, report.stderr);
+    assert.match(report.stdout, /parent-a/);
+    assert.doesNotMatch(report.stdout, /child-a/);
+    assert.match(report.stdout, /Subs/);
+
+    const inspect = runCli(['inspect', 'child-a'], { cwd: dir });
+    assert.equal(inspect.status, 0, inspect.stderr);
+    assert.match(inspect.stdout, /Session: parent-a/);
+    assert.match(inspect.stdout, /1 parent · 1 subagent/);
+    assert.match(inspect.stdout, /explore/);
+  });
+
+  it('links a child conversation from parent_agent_id and transcript_path', () => {
+    hook(dir, 'subagentStart', {
+      conversation_id: 'parent-b',
+      parent_conversation_id: 'parent-b',
+      subagent_id: 'tool-task-2',
+      subagent_type: 'shell',
+      workspace_root: dir,
+    });
+    const tool = hook(dir, 'postToolUse', {
+      conversation_id: 'child-b',
+      parent_agent_id: 'parent-b',
+      parent_tool_call_id: 'tool-task-2',
+      transcript_path: `${dir}/agent-transcripts/parent-b/subagents/child-b.jsonl`,
+      tool_name: 'Shell',
+      tool_input: { command: 'ls' },
+      workspace_root: dir,
+    });
+    assert.equal(tool.status, 0, tool.stderr);
+
+    const events = readEvents(dir);
+    const shell = events.find((event) => event.tool === 'Shell');
+    assert.equal(shell.session_id, 'parent-b');
+    assert.equal(shell.source_conversation_id, 'child-b');
+    assert.equal(loadSessions(dir).length, 1);
+  });
+
+  it('folds an older unlinked child conversation when only one parent window matches', () => {
+    writeSessions(dir, [
+      {
+        session_id: 'parent-old',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Read',
+        path: 'src/a.ts',
+        ts: '2026-03-01T10:00:00.000Z',
+      },
+      {
+        session_id: 'parent-old',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'tool-old',
+        subagent_type: 'explore',
+        ts: '2026-03-01T10:00:05.000Z',
+      },
+      {
+        session_id: 'child-old',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Grep',
+        pattern: 'auth',
+        ts: '2026-03-01T10:00:08.000Z',
+      },
+      {
+        session_id: 'parent-old',
+        type: 'subagent_stop',
+        event: 'subagentStop',
+        subagent_id: 'tool-old',
+        subagent_type: 'explore',
+        ts: '2026-03-01T10:00:20.000Z',
+      },
+    ]);
+
+    const sessions = loadSessions(dir);
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].session_id, 'parent-old');
+    const analysis = analyzeSession(sessions[0], { workspaceRoot: dir });
+    assert.equal(analysis.subagents.subagent_tool_calls, 1);
+    assert.equal(analysis.tools.Grep, 1);
+  });
+
+  it('compares two parent sessions by parent and subagent work', () => {
+    writeSessions(dir, [
+      {
+        session_id: 'sess-one',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Read',
+        path: 'a.ts',
+        ts: '2026-03-01T10:00:00.000Z',
+      },
+      {
+        session_id: 'sess-one',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'sub-one',
+        subagent_type: 'explore',
+        task: 'Explore one',
+        ts: '2026-03-01T10:00:01.000Z',
+      },
+      {
+        session_id: 'sess-one',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Grep',
+        pattern: 'one',
+        source_conversation_id: 'child-one',
+        ts: '2026-03-01T10:00:02.000Z',
+      },
+      {
+        session_id: 'sess-one',
+        type: 'subagent_stop',
+        event: 'subagentStop',
+        subagent_id: 'sub-one',
+        child_conversation_id: 'child-one',
+        subagent_type: 'explore',
+        ts: '2026-03-01T10:00:03.000Z',
+      },
+      {
+        session_id: 'sess-two',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Read',
+        path: 'b.ts',
+        ts: '2026-03-01T11:00:00.000Z',
+      },
+      {
+        session_id: 'sess-two',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Write',
+        path: 'b.ts',
+        ts: '2026-03-01T11:00:01.000Z',
+      },
+      {
+        session_id: 'sess-two',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'sub-two-a',
+        subagent_type: 'explore',
+        ts: '2026-03-01T11:00:02.000Z',
+      },
+      {
+        session_id: 'sess-two',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'sub-two-b',
+        subagent_type: 'shell',
+        ts: '2026-03-01T11:00:02.500Z',
+      },
+      {
+        session_id: 'sess-two',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Grep',
+        pattern: 'two',
+        source_conversation_id: 'child-two-a',
+        ts: '2026-03-01T11:00:03.000Z',
+      },
+      {
+        session_id: 'sess-two',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Read',
+        path: 'c.ts',
+        source_conversation_id: 'child-two-a',
+        ts: '2026-03-01T11:00:04.000Z',
+      },
+      {
+        session_id: 'sess-two',
+        type: 'shell',
+        event: 'afterShellExecution',
+        tool: 'Shell',
+        command: 'npm test',
+        source_conversation_id: 'child-two-b',
+        stdout_chars: 20,
+        ts: '2026-03-01T11:00:05.000Z',
+      },
+    ]);
+
+    const sessions = loadSessions(dir);
+    const a = analyzeSession(findSession(sessions, 'sess-one'), { workspaceRoot: dir });
+    const b = analyzeSession(findSession(sessions, 'sess-two'), { workspaceRoot: dir });
+    const comparison = compareSessions(a, b);
+    const parentTools = comparison.rows.find((row) => row.metric === 'Parent tool calls');
+    const subTools = comparison.rows.find((row) => row.metric === 'Subagent tool calls');
+    const started = comparison.rows.find((row) => row.metric === 'Subagents started');
+    assert.equal(parentTools.a_raw, 1);
+    assert.equal(parentTools.b_raw, 2);
+    assert.equal(subTools.a_raw, 1);
+    assert.equal(subTools.b_raw, 3);
+    assert.equal(started.a_raw, 1);
+    assert.equal(started.b_raw, 2);
+
+    const text = formatCompare(comparison);
+    assert.match(text, /1 subagent/);
+    assert.match(text, /2 subagents/);
+    assert.match(text, /Parent tool calls/);
+    assert.match(text, /Subagent tool calls/);
+
+    const cli = runCli(['compare', 'child-one', 'sess-two'], { cwd: dir });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.match(cli.stdout, /sess-one/);
+    assert.match(cli.stdout, /sess-two/);
+    assert.match(cli.stdout, /subagent tools/);
+  });
+});

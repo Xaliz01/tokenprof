@@ -1,7 +1,7 @@
 'use strict';
 
 const { resolveWorkspaceRoot } = require('../lib/workspace');
-const { readEvents, groupSessions, findSession } = require('../lib/storage');
+const { loadSessions, findSession } = require('../lib/storage');
 const { setAnnotation } = require('../lib/annotations');
 const { runCheck } = require('../lib/bench');
 
@@ -16,7 +16,7 @@ async function markCommand(args) {
   }
 
   const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
-  const session = findSession(groupSessions(readEvents(workspaceRoot)), sessionArg);
+  const session = findSession(loadSessions(workspaceRoot), sessionArg);
   if (!session) throw new Error(`Session not found: ${sessionArg}`);
 
   const note = setAnnotation(workspaceRoot, session.session_id, {
@@ -39,7 +39,7 @@ async function checkCommand(args) {
   if (!args.task) throw new Error('check requires --task <id>');
 
   const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
-  const session = findSession(groupSessions(readEvents(workspaceRoot)), sessionArg);
+  const session = findSession(loadSessions(workspaceRoot), sessionArg);
   if (!session) throw new Error(`Session not found: ${sessionArg}`);
 
   const result = runCheck(command, workspaceRoot);

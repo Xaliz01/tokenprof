@@ -6,7 +6,7 @@ const { buildOptimizeData, formatOptimize } = require('../lib/optimize');
 const { copyToClipboard } = require('../lib/clipboard');
 const { resolveOutputTarget, writeCommandOutput } = require('../lib/output');
 const { resolveWorkspaceRoot } = require('../lib/workspace');
-const { readEvents, groupSessions, recentSessions } = require('../lib/storage');
+const { loadSessions, recentSessions } = require('../lib/storage');
 const { discoverProjectConventions } = require('../lib/project-conventions');
 const { readBenchConfig } = require('../lib/bench');
 const { checkProposedRule, checkExistingRule, formatRuleCheck } = require('../lib/rule-check');
@@ -30,7 +30,7 @@ async function checkRuleCommand(args, workspaceRoot) {
     throw new Error(`Rule file not found: ${args.checkRule}`);
   }
   const text = fs.readFileSync(rulePath, 'utf8');
-  const sessions = recentSessions(groupSessions(readEvents(workspaceRoot)), args.last ?? 10);
+  const sessions = recentSessions(loadSessions(workspaceRoot), args.last ?? 10);
   const conventions = discoverProjectConventions(workspaceRoot, {
     sessions,
     benchTasks: loadBenchTaskIds(workspaceRoot),

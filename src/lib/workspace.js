@@ -264,6 +264,8 @@ function extractSessionIdFromPayload(payload) {
   const id =
     payload.parent_conversation_id ||
     payload.parentConversationId ||
+    payload.parent_agent_id ||
+    payload.parentAgentId ||
     payload.conversation_id ||
     payload.conversationId ||
     payload.session_id ||

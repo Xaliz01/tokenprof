@@ -54,7 +54,7 @@ tokenprof uninstall
 
 ### `tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]`
 
-Lists recent sessions (default last 10) with session id, time range, duration, model(s), estimated cost, input / cache-read / output tokens, tool breakdown, and waste signals.
+Lists recent sessions (default last 10) with session id, time range, duration, model(s), estimated cost, input / cache-read / output tokens, tool breakdown, subagent count, and waste signals. Child conversations launched by subagents are folded into the parent session, so the list stays comparable.
 
 ### `tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]`
 
@@ -64,6 +64,7 @@ Detailed autopsy of one session (defaults to most recent; supports id prefix mat
 - Hottest / re-read files (full vs sliced) with optional `est.` token/$ impact
 - Verbose shell commands (output chars/KB injected into context) with `est.` replay cost
 - Loop / waste signals sorted by highest estimated impact when size is known
+- Subagent breakdown: parent vs subagent tool calls, plus each child's type, task, and tool count
 
 `est.` waste impacts multiply by remaining **LLM turns** (parallel tool calls within ~2s are one turn), then cap/scale against the session’s real token & cost totals so a single re-read can never exceed what the session actually spent.
 
@@ -95,7 +96,7 @@ npm test -- packages/...    2     15000 (14.6KB)     est. ~Nx / est. ~$Y
 
 ### `tokenprof compare <sessionA> <sessionB> [--require-success] [--task <id>] [--redact] [--md] [--json] [-o|--out [path]]`
 
-Side-by-side A/B benchmark with exact deltas and % changes (cost, tokens, tool counts, exploration-before-write, largest shell output, duration).
+Side-by-side A/B benchmark with exact deltas and % changes (cost, tokens, tool counts, parent vs subagent tool calls, subagents started, exploration-before-write, largest shell output, duration). Compare the parent session ids; a subagent conversation id resolves to its parent.
 
 `--require-success` refuses the comparison unless both sessions are marked successful. `--task <id>` also requires both sessions to carry that task id, so a cheaper failed run is not treated as a win.
 
@@ -146,7 +147,7 @@ tokenprof optimize --verdict sess-a sess-b --task fix-login
 
 Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, Advise, and Optimize tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
 
-Overview shows whether each session is marked pass, fail, or unmarked. Compare shows the same success-gated verdict as `tokenprof optimize --verdict`: GAIN, NO GAIN, or INVALID. The Optimize tab lists the project conventions used by the prompt, checks existing `.cursor/rules` files for length and scoping, and summarizes bench runs when they exist. Marking a session and recording a bench run stay CLI actions, so the dashboard remains read-only.
+Overview shows whether each session is marked pass, fail, or unmarked, and how many subagents that parent session launched. Compare shows the same success-gated verdict as `tokenprof optimize --verdict`: GAIN, NO GAIN, or INVALID, plus parent vs subagent tool calls so two sessions that both used subagents stay readable. The Optimize tab lists the project conventions used by the prompt, checks existing `.cursor/rules` files for length and scoping, and summarizes bench runs when they exist. Marking a session and recording a bench run stay CLI actions, so the dashboard remains read-only.
 
 ```bash
 tokenprof ui
@@ -178,7 +179,7 @@ tokenprof advise — 2 session(s)
 
 ### Turns, cache, and compaction
 
-When Cursor hooks include `generation_id`, `inspect` and the local dashboard group tool calls into real turns and show the `stop` metrics for each turn. `afterAgentResponse` carries the same parent-turn token fields as `stop`, so tokenprof uses it when `stop` is missing and counts the pair once per `generation_id`. Token fields are optional: a payload without usage stays unmeasured instead of being recorded as zero. Subagent tool calls are attached to the parent conversation when Cursor provides `parent_conversation_id` or a prior `subagentStart` mapping. Cursor does not currently put token counts on `subagentStop`, and parent `stop` / `afterAgentResponse` totals exclude subagent usage, so those child turns stay unmeasured rather than estimated from transcripts. Re-run `tokenprof init` after upgrading so the new hooks are installed. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Live Claude `Stop` hooks do not carry token counts, so tokenprof reads `transcript_path` and sums usage by `prompt_id`. Codex rollouts attach the last cumulative token snapshot to the final tool turn. Codex ingest keeps only rollouts whose `cwd` matches the workspace.
+When Cursor hooks include `generation_id`, `inspect` and the local dashboard group tool calls into real turns and show the `stop` metrics for each turn. `afterAgentResponse` carries the same parent-turn token fields as `stop`, so tokenprof uses it when `stop` is missing and counts the pair once per `generation_id`. Token fields are optional: a payload without usage stays unmeasured instead of being recorded as zero. Subagent tool calls are attached to the parent conversation when Cursor provides `parent_conversation_id`, `parent_agent_id`, `parent_tool_call_id`, `child_conversation_id`, a Task `agentId`, a `transcript_path` under `agent-transcripts/<parent>/subagents/`, or a prior `subagentStart` mapping. Already-recorded child conversations are folded onto the parent at read time, including older sessions whose child hooks had no parent field, when exactly one parent had an open subagent in that time window. Cursor does not currently put token counts on `subagentStop`, and parent `stop` / `afterAgentResponse` totals exclude subagent usage, so those child turns stay unmeasured rather than estimated from transcripts. Re-run `tokenprof init` after upgrading so the new hooks are installed. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Live Claude `Stop` hooks do not carry token counts, so tokenprof reads `transcript_path` and sums usage by `prompt_id`. Codex rollouts attach the last cumulative token snapshot to the final tool turn. Codex ingest keeps only rollouts whose `cwd` matches the workspace.
 
 `postToolUse.tool_output` is measured when present. If that field is a JSON string, tokenprof measures the decoded `content` / `stdout` text.
 

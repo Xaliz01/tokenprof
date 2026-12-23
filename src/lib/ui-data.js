@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { resolveWorkspaceRoot, toRepoRelativePath, sessionsPath } = require('./workspace');
-const { readEvents, groupSessions, recentSessions } = require('./storage');
+const { readEvents, groupLinkedSessions, recentSessions } = require('./storage');
 const { analyzeSession, summarizeForReport, adviseFromSessions } = require('./analyze');
 const { createRedactor } = require('./redact');
 const { sessionOutcome } = require('./annotations');
@@ -74,7 +74,7 @@ function buildUiData(options = {}) {
   const events = options.file
     ? readEventsFromFile(sessionsFile)
     : readEvents(workspaceRoot);
-  const allSessions = groupSessions(events);
+  const allSessions = groupLinkedSessions(events, workspaceRoot);
   const sessions = recentSessions(allSessions, options.last ?? 50);
 
   const forceRedact = Boolean(options.redact);
