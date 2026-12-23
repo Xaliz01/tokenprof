@@ -8,7 +8,7 @@ Local-first token profiler and A/B workflow benchmark for AI coding agents.
 
 ## Why
 
-Agent cost and latency rarely come from “the model alone.” They come from workflow shape: re-reading the same files, dumping huge test logs into context, searching forever before the first edit, or burning cache-read tokens across long turns.
+Agent cost and latency rarely come from “the model alone.” They come from workflow shape: re-reading the same files, dumping huge test logs into context, wandering through many reads before the first edit, or replaying a large baseline prompt on every turn. A high cache-hit rate is healthy; it does not cancel a large prompt.
 
 `tokenprof` makes those patterns visible so you can change one lever and measure the delta.
 
@@ -120,7 +120,7 @@ Aggregates recent sessions into the top 2–4 quantified bottlenecks with a conc
 
 ### `tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]`
 
-Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), concrete offenders (`inspect`) sorted by estimated impact, and **this repository's own conventions** (package manager, test/lint/typecheck commands, commands actually observed in the sessions, short excerpts of existing agent files, and bench task ids when `tokenprof.bench.json` exists). The prompt asks the model to write any proposed rule in **English only**, keep it reusable on later sessions of the project, use the commands this repo actually defines, scope Cursor rules with `globs` when they should not apply to every conversation, and filter noisy commands at the source.
+Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`), concrete offenders (`inspect`) sorted by estimated impact, and **this repository's own conventions** (package manager, test/lint/typecheck commands, commands actually observed in the sessions, short excerpts of existing agent files, and bench task ids when `tokenprof.bench.json` exists). The prompt asks the model to write any proposed rule in **English only**, keep it reusable on later sessions of the project, use the commands this repo actually defines, scope Cursor rules with `globs` when they should not apply to every conversation, and filter noisy commands at the source. If the sessions show no actionable waste, the brief tells the model that **no new rule is needed**. Cache-hit rate is reported as a health signal; large prompt volume per turn is the cost driver.
 
 ```bash
 tokenprof optimize                  # last 10 sessions → Markdown prompt on stdout
@@ -163,13 +163,14 @@ Terminal / Markdown `report`, `inspect`, and `compare` use the same compact toke
 ```text
 tokenprof advise — 2 session(s)
 
-1. Heavy pre-write exploration
-   Evidence: Across 2 session(s), 66.7% of Read/Grep calls happened before the first Write…
-   Try next: Try a tighter brief: name the target files up front…
-
-2. Noisy shell output flooding context
+1. Noisy shell output flooding context
    Evidence: 1/2 session(s) had shell outputs ≥5KB (largest 14KB).
    Try next: Filter noisy commands at the source…
+
+2. Hot files repeatedly re-read
+   Evidence: "src/widget.ts" was read 6 times across 2 session(s).
+   Try next: Re-read a file only after it changed or when a different region is needed.
+
 ```
 
 ### Turns, cache, and compaction

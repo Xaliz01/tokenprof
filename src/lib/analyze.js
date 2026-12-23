@@ -1,7 +1,8 @@
 'use strict';
 
 const { estimateCost, formatCost, cacheReadSharePercent, resolveBillableTokens } = require('./pricing');
-const { toRepoRelativePath } = require('./workspace');
+const path = require('node:path');
+const { toRepoRelativePath, isPathInsideRoot } = require('./workspace');
 const {
   charsToTokens,
   resolveLocalFileChars,
@@ -15,6 +16,12 @@ const {
   formatImpactSuffix,
   impactSortKey,
 } = require('./waste-impact');
+
+/** Read/Grep calls before the first Write become waste only above this floor. */
+const EXPLORATION_WASTE_MIN_CALLS = 12;
+/** Average prompt tokens per LLM turn that indicate a heavy always-on context. */
+const LARGE_PROMPT_TOKENS_PER_TURN = 40000;
+const NO_WASTE_TITLE = 'No major waste signals yet';
 
 const WRITE_TOOLS = new Set(['write', 'edit', 'strreplace', 'applypatch', 'editnotebook', 'delete']);
 const READ_TOOLS = new Set(['read', 'readfile', 'read_file']);
@@ -72,6 +79,32 @@ function formatDuration(ms) {
 function displayPath(filePath, workspaceRoot) {
   if (!filePath) return filePath;
   return toRepoRelativePath(filePath, workspaceRoot);
+}
+
+function pathIsOutsideRepo(filePath, workspaceRoot) {
+  if (!filePath || !workspaceRoot) return false;
+  const trimmed = String(filePath).trim();
+  if (!trimmed) return false;
+  if (trimmed === '..' || trimmed.startsWith('../') || trimmed.startsWith('..\\')) return true;
+  if (!path.isAbsolute(trimmed)) return false;
+  try {
+    const root = path.resolve(workspaceRoot);
+    const resolved = path.resolve(trimmed);
+    return resolved !== root && !isPathInsideRoot(resolved, root);
+  } catch {
+    return true;
+  }
+}
+
+function inputTokensPerTurn(analysis) {
+  const turns = Number(analysis?.total_llm_turns) || 0;
+  const input = Number(analysis?.metrics?.input_tokens) || 0;
+  if (turns <= 0 || input <= 0) return 0;
+  return Math.round(input / turns);
+}
+
+function sessionHadWrite(analysis) {
+  return (analysis?.exploration?.first_write_index ?? -1) >= 0;
 }
 
 function eventMetrics(event) {
@@ -355,6 +388,7 @@ function analyzeSession(session, options = {}) {
     }
     const fr = fileReads.get(entry.path) || {
       path: entry.path,
+      raw_path: entry.raw_path || entry.path,
       read_count: 0,
       full_reads: 0,
       sliced_reads: 0,
@@ -365,6 +399,7 @@ function analyzeSession(session, options = {}) {
       remaining_turns_after_first_extra: 0,
       remaining_steps_after_first_extra: 0,
       impact: null,
+      outside_repo: pathIsOutsideRepo(entry.raw_path || entry.path, workspaceRoot),
     };
     fr.read_count += entry.count;
     if (entry.full) fr.full_reads += entry.count;
@@ -415,6 +450,7 @@ function analyzeSession(session, options = {}) {
       file_chars: f.chars,
       file_tokens: f.file_tokens,
       impact: f.impact,
+      outside_repo: Boolean(f.outside_repo),
     }));
 
   // Per-call shell impacts, then aggregate by command.
@@ -480,6 +516,7 @@ function analyzeSession(session, options = {}) {
     greps,
     explorationBefore,
     explorationBeforePct,
+    firstWriteIndex,
     totalToolCalls,
     tools,
   });
@@ -501,6 +538,10 @@ function analyzeSession(session, options = {}) {
     subagents: summarizeSubagents(session),
     total_tool_calls: totalToolCalls,
     total_llm_turns: turns.totalTurns,
+    input_tokens_per_turn:
+      turns.totalTurns > 0 && metrics.input_tokens
+        ? Math.round((metrics.input_tokens || 0) / turns.totalTurns)
+        : 0,
     turn_source: turns.source,
     turns: summarizeTurns(session, turns, callGenerationIds),
     compactions: (session.events || []).filter((event) => event.type === 'compact' || event.event === 'preCompact').length,
@@ -654,7 +695,9 @@ function roundMoneySum(value) {
 function detectWasteSignals(ctx) {
   const signals = [];
 
-  const repeatedReads = ctx.hottestFiles.filter((f) => f.repeated || f.read_count >= 3);
+  const repeatedReads = ctx.hottestFiles.filter(
+    (f) => !f.outside_repo && (f.repeated || f.read_count >= 3)
+  );
   if (repeatedReads.length) {
     const top = repeatedReads[0];
     const impact = sumImpacts(repeatedReads.map((f) => f.impact).filter(Boolean));
@@ -699,11 +742,13 @@ function detectWasteSignals(ctx) {
     });
   }
 
-  if (ctx.explorationBeforePct >= 70 && ctx.explorationBefore >= 8) {
+  const hadWrite = (ctx.firstWriteIndex ?? -1) >= 0;
+  if (hadWrite && ctx.explorationBefore >= EXPLORATION_WASTE_MIN_CALLS) {
     signals.push({
       type: 'heavy_exploration',
-      severity: ctx.explorationBeforePct >= 85 ? 'high' : 'medium',
-      message: `${ctx.explorationBeforePct}% of Read/Grep calls happened before the first Write (${ctx.explorationBefore} calls)`,
+      severity: ctx.explorationBefore >= 20 ? 'high' : 'medium',
+      message: `${ctx.explorationBefore} Read/Grep calls happened before the first Write`,
+      before_count: ctx.explorationBefore,
       before_pct: ctx.explorationBeforePct,
     });
   }
@@ -796,15 +841,15 @@ function adviseFromSessions(analyses) {
 
   const n = analyses.length;
   const totals = {
-    explorationBeforePct: 0,
     explorationBefore: 0,
+    heavyExplorationSessions: 0,
     largeShellSessions: 0,
     maxShell: 0,
     shellImpact: null,
     repeatedReadFiles: new Map(),
     explorationSessionIds: [],
     largeShellSessionIds: [],
-    highCacheSessionIds: [],
+    largePromptSessionIds: [],
     highGrepSessionIds: [],
     allSessionIds: [],
     cacheReadShare: 0,
@@ -815,12 +860,13 @@ function adviseFromSessions(analyses) {
     totalCalls: 0,
     grepTotal: 0,
     highGrepSessions: 0,
+    promptPerTurnSum: 0,
+    promptPerTurnCount: 0,
   };
 
   for (const a of analyses) {
     const sessionId = a.session_id || null;
     if (sessionId) totals.allSessionIds.push(sessionId);
-    totals.explorationBeforePct += a.exploration.before_pct || 0;
     totals.explorationBefore += a.exploration.before_first_write || 0;
     totals.totalCost += a.estimated_cost || 0;
     totals.totalInput += a.metrics.input_tokens || 0;
@@ -828,11 +874,20 @@ function adviseFromSessions(analyses) {
     totals.totalCacheRead += a.metrics.cache_read_input_tokens || 0;
     totals.totalCalls += a.total_tool_calls || 0;
     totals.grepTotal += a.grep_count || 0;
-    if ((a.exploration.before_pct || 0) >= 55 && sessionId) {
-      totals.explorationSessionIds.push(sessionId);
+    if (
+      sessionHadWrite(a) &&
+      (a.exploration.before_first_write || 0) >= EXPLORATION_WASTE_MIN_CALLS
+    ) {
+      totals.heavyExplorationSessions += 1;
+      if (sessionId) totals.explorationSessionIds.push(sessionId);
     }
-    if ((a.metrics?.cache_read_share_pct || 0) >= 40 && sessionId) {
-      totals.highCacheSessionIds.push(sessionId);
+    const perTurn = a.input_tokens_per_turn || inputTokensPerTurn(a);
+    if (perTurn > 0) {
+      totals.promptPerTurnSum += perTurn;
+      totals.promptPerTurnCount += 1;
+      if (perTurn >= LARGE_PROMPT_TOKENS_PER_TURN && sessionId) {
+        totals.largePromptSessionIds.push(sessionId);
+      }
     }
     if (a.grep_count >= 15) {
       totals.highGrepSessions += 1;
@@ -849,6 +904,7 @@ function adviseFromSessions(analyses) {
       }
     }
     for (const f of a.hottest_files) {
+      if (f.outside_repo) continue;
       if (f.read_count >= 2) {
         const cur = totals.repeatedReadFiles.get(f.path) || {
           path: f.path,
@@ -872,7 +928,10 @@ function adviseFromSessions(analyses) {
     return ids.length ? ids : totals.allSessionIds.slice();
   }
 
-  const avgExplorationPct = Math.round((totals.explorationBeforePct / n) * 10) / 10;
+  const avgExplorationBefore = Math.round((totals.explorationBefore / n) * 10) / 10;
+  const avgPromptPerTurn = totals.promptPerTurnCount
+    ? Math.round(totals.promptPerTurnSum / totals.promptPerTurnCount)
+    : 0;
   // True cache-hit rate from per-session billable splits (handles inclusive Cursor input).
   const cacheShare =
     totals.totalUncached + totals.totalCacheRead > 0
@@ -881,12 +940,12 @@ function adviseFromSessions(analyses) {
 
   const candidates = [];
 
-  if (avgExplorationPct >= 55) {
+  if (totals.heavyExplorationSessions >= Math.max(1, Math.ceil(n * 0.3))) {
     candidates.push({
-      score: avgExplorationPct,
+      score: 35 + avgExplorationBefore,
       impact: null,
       title: 'Heavy pre-write exploration',
-      evidence: `Across ${n} session(s), ${avgExplorationPct}% of Read/Grep calls happened before the first Write (avg ${Math.round(totals.explorationBefore / n)} exploration calls).`,
+      evidence: `Across ${n} session(s), ${totals.heavyExplorationSessions} session(s) ran ≥${EXPLORATION_WASTE_MIN_CALLS} Read/Grep calls before the first Write (avg ${avgExplorationBefore} exploration calls). A high pre-write percentage alone is normal.`,
       experiment:
         'Start from the files named by the task, their spec, and direct callers, then expand when types or contracts require it. Re-run and compare with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.explorationSessionIds),
@@ -926,15 +985,15 @@ function adviseFromSessions(analyses) {
     });
   }
 
-  if (cacheShare >= 40) {
+  if (avgPromptPerTurn >= LARGE_PROMPT_TOKENS_PER_TURN) {
     candidates.push({
-      score: cacheShare,
+      score: 45 + avgPromptPerTurn / 1000,
       impact: null,
-      title: 'High cache-read share of token spend',
-      evidence: `Cache-hit rate is ${cacheShare}% of prompt tokens (cache-read / (uncached + cache-read)) across ${n} session(s); estimated spend ${formatCost(totals.totalCost)}.`,
+      title: 'Large prompt volume per turn',
+      evidence: `Average input is ${avgPromptPerTurn} tokens per LLM turn across ${n} session(s). Cache-hit rate is ${cacheShare}% — higher is better, and it does not cancel a large baseline prompt. Estimated spend ${formatCost(totals.totalCost)}.`,
       experiment:
-        'Shorter sessions with clearer goals reduce turn count and cache churn. Compare a single focused session vs a long exploratory one with `tokenprof compare`.',
-      session_ids: sessionIdsOrAll(totals.highCacheSessionIds),
+        'Do not add another always-on rule. Scope or shorten existing `.cursor/rules` files, then compare input tokens per turn with `tokenprof compare`.',
+      session_ids: sessionIdsOrAll(totals.largePromptSessionIds),
     });
   }
 
@@ -967,10 +1026,10 @@ function adviseFromSessions(analyses) {
   if (!bottlenecks.length) {
     bottlenecks.push({
       rank: 1,
-      title: 'No major waste signals yet',
-      evidence: `${n} session(s) look relatively efficient (avg exploration-before-write ${avgExplorationPct}%, total estimated cost ${formatCost(totals.totalCost)}).`,
+      title: NO_WASTE_TITLE,
+      evidence: `${n} session(s) look relatively efficient (avg ${avgExplorationBefore} Read/Grep calls before first Write, cache-hit ${cacheShare}%, total estimated cost ${formatCost(totals.totalCost)}).`,
       experiment:
-        'Pick one workflow change (different model, tighter prompt, or fewer shell dumps) and A/B it with `tokenprof compare`.',
+        'No new coding-agent rule is needed. Capture more sessions before changing always-on context.',
       session_ids: totals.allSessionIds.slice(),
     });
   }
@@ -979,6 +1038,7 @@ function adviseFromSessions(analyses) {
     sessions_analyzed: n,
     total_estimated_cost: totals.totalCost,
     cache_read_share_pct: cacheShare,
+    avg_input_tokens_per_turn: avgPromptPerTurn,
     bottlenecks,
   };
 }
@@ -995,6 +1055,12 @@ module.exports = {
   formatDuration,
   detectWasteSignals,
   mergeImpacts,
+  pathIsOutsideRepo,
+  inputTokensPerTurn,
+  sessionHadWrite,
+  EXPLORATION_WASTE_MIN_CALLS,
+  LARGE_PROMPT_TOKENS_PER_TURN,
+  NO_WASTE_TITLE,
   WRITE_TOOLS,
   READ_TOOLS,
   GREP_TOOLS,

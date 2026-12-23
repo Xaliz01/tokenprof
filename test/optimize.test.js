@@ -133,8 +133,9 @@ describe('optimize prompt generation', () => {
       largest_shell_output: 0,
     };
     const prompt = buildOptimizePrompt([clean]);
-    assert.match(prompt, /No major waste|efficient|Concrete offenders/i);
+    assert.match(prompt, /no new rule is needed/i);
     assert.match(prompt, /_No concrete file\/shell offenders/);
+    assert.doesNotMatch(prompt, /High cache-read share/);
   });
 
   it('deduplicates offenders and sorts by impact', () => {

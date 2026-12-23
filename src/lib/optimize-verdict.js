@@ -3,13 +3,28 @@
 const { resolveWorkspaceRoot } = require('./workspace');
 const { readEvents, groupSessions, findSession } = require('./storage');
 const { readEventsFromFile, resolveSessionsFile } = require('./ui-data');
-const { analyzeSession, compareSessions } = require('./analyze');
+const {
+  analyzeSession,
+  compareSessions,
+  EXPLORATION_WASTE_MIN_CALLS,
+  LARGE_PROMPT_TOKENS_PER_TURN,
+} = require('./analyze');
 const { sessionOutcome } = require('./annotations');
 const { readBenchRuns, summarizeBench } = require('./bench');
 const { formatCost } = require('./pricing');
 
 function metricRow(comparison, key) {
   return (comparison.rows || []).find((row) => row.key === key) || null;
+}
+
+function hottestRereadCount(analysis) {
+  let max = 0;
+  for (const file of analysis?.hottest_files || []) {
+    const reads = Number(file.read_count) || 0;
+    if (reads < 2 || file.outside_repo) continue;
+    if (reads > max) max = reads;
+  }
+  return max;
 }
 
 function driverDropped(before, after) {
@@ -68,10 +83,12 @@ function buildOptimizeVerdict(options = {}) {
 
   const shellBefore = analysisBefore.largest_shell_output || 0;
   const shellAfter = analysisAfter.largest_shell_output || 0;
-  const readsBefore = (analysisBefore.hottest_files || [])[0]?.read_count || 0;
-  const readsAfter = (analysisAfter.hottest_files || [])[0]?.read_count || 0;
-  const exploreBefore = analysisBefore.exploration?.before_pct || 0;
-  const exploreAfter = analysisAfter.exploration?.before_pct || 0;
+  const readsBefore = hottestRereadCount(analysisBefore);
+  const readsAfter = hottestRereadCount(analysisAfter);
+  const exploreBefore = analysisBefore.exploration?.before_first_write || 0;
+  const exploreAfter = analysisAfter.exploration?.before_first_write || 0;
+  const promptBefore = analysisBefore.input_tokens_per_turn || 0;
+  const promptAfter = analysisAfter.input_tokens_per_turn || 0;
   const costBefore = analysisBefore.estimated_cost || 0;
   const costAfter = analysisAfter.estimated_cost || 0;
 
@@ -86,13 +103,23 @@ function buildOptimizeVerdict(options = {}) {
       name: 'hottest_reads',
       before: readsBefore,
       after: readsAfter,
-      dropped: driverDropped(readsBefore, readsAfter),
+      dropped: readsBefore >= 2 && driverDropped(readsBefore, readsAfter),
     },
     {
-      name: 'exploration_before_pct',
+      name: 'exploration_before_write',
       before: exploreBefore,
       after: exploreAfter,
-      dropped: driverDropped(exploreBefore, exploreAfter),
+      dropped:
+        exploreBefore >= EXPLORATION_WASTE_MIN_CALLS &&
+        driverDropped(exploreBefore, exploreAfter),
+    },
+    {
+      name: 'input_tokens_per_turn',
+      before: promptBefore,
+      after: promptAfter,
+      dropped:
+        promptBefore >= LARGE_PROMPT_TOKENS_PER_TURN &&
+        driverDropped(promptBefore, promptAfter),
     },
   ];
   const topDropped = drivers.some((d) => d.dropped && d.before > 0);
@@ -172,4 +199,5 @@ function formatOptimizeVerdict(verdict, options = {}) {
 module.exports = {
   buildOptimizeVerdict,
   formatOptimizeVerdict,
+  hottestRereadCount,
 };
