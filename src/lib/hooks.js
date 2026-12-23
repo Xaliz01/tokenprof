@@ -21,15 +21,15 @@ function hooksJsonPath(workspaceRoot) {
 function buildHookCommand(options = {}) {
   if (options.command) return options.command;
 
-  if (options.local) {
-    // Pin the Node binary used at init time so Cursor's non-interactive
-    // shell (which may have an older default `node` on PATH) still works.
-    const nodePath = options.nodePath || process.execPath;
-    const binPath = options.binPath || path.resolve(__dirname, '../../bin/tokenprof.js');
-    return `${shellQuote(nodePath)} ${shellQuote(binPath)} hook`;
-  }
+  // PATH lookup is opt-in: Cursor hooks run outside the interactive shell,
+  // so `tokenprof` and a modern `node` are often missing from PATH.
+  if (options.global) return 'tokenprof hook';
 
-  return 'tokenprof hook';
+  // Default / --local: pin the Node binary used at init time and an absolute
+  // script path so Cursor's non-interactive environment can launch the hook.
+  const nodePath = options.nodePath || process.execPath;
+  const binPath = options.binPath || path.resolve(__dirname, '../../bin/tokenprof.js');
+  return `${shellQuote(nodePath)} ${shellQuote(binPath)} hook`;
 }
 
 function shellQuote(filePath) {
