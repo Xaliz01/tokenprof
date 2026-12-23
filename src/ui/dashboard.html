@@ -1515,7 +1515,14 @@
     }
     (conventions.existing_agent_files || []).forEach(function (file) {
       var filePath = typeof file === 'string' ? file : file.path;
-      lines.push('Agent file: <span class="mono">' + escapeHtml(filePath || '') + '</span>');
+      var extra = '';
+      if (file && typeof file === 'object' && file.always_apply != null) {
+        extra += ' · alwaysApply: ' + escapeHtml(String(file.always_apply));
+      }
+      if (file && typeof file === 'object' && file.globs) {
+        extra += ' · globs: ' + escapeHtml(String(file.globs));
+      }
+      lines.push('Agent file: <span class="mono">' + escapeHtml(filePath || '') + '</span>' + extra);
     });
     if (!lines.length) return '<div class="status-line">No local commands discovered yet.</div>';
     return '<ul class="loop-list">' + lines.map(function (line) { return '<li>' + line + '</li>'; }).join('') + '</ul>';

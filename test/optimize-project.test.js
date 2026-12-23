@@ -90,6 +90,7 @@ describe('project-specific optimize briefs', () => {
     assert.equal(node.package_manager, 'pnpm');
     assert.ok(node.commands.some((c) => c.invoke === 'pnpm test' && c.runs === 'jest'));
     assert.ok(node.commands.some((c) => c.invoke === 'pnpm run lint:eslint'));
+    assert.ok(node.commands.some((c) => c.invoke === 'pnpm run lint:prettier'));
     assert.ok(
       node.existing_agent_files.some((file) => file.path === '.cursor/rules/existing.mdc')
     );
@@ -110,6 +111,9 @@ describe('project-specific optimize briefs', () => {
     assert.match(node.prompt, /Package manager: `pnpm`/);
     assert.match(node.prompt, /`pnpm test` → runs `jest`/);
     assert.match(node.prompt, /`pnpm run lint:eslint`/);
+    assert.match(node.prompt, /`pnpm run lint:prettier`/);
+    assert.match(node.prompt, /alwaysApply: true/);
+    assert.match(node.prompt, /Existing Cursor rules total:/);
     assert.match(node.prompt, /Jest: iterate with `--testPathPattern=<file>`/);
     assert.match(node.prompt, /\.cursor\/rules\/existing\.mdc/);
     assert.match(node.prompt, /## Required action/);

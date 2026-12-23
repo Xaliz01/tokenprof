@@ -3,6 +3,7 @@
 const { estimateCost, formatCost, cacheReadSharePercent, resolveBillableTokens } = require('./pricing');
 const path = require('node:path');
 const { toRepoRelativePath, isPathInsideRoot } = require('./workspace');
+const { collapsePairedShellEvents } = require('./shell-events');
 const {
   charsToTokens,
   resolveLocalFileChars,
@@ -313,7 +314,8 @@ function analyzeSession(session, options = {}) {
   let idx = 0;
   const callGenerationIds = [];
   const compactAfterCall = [];
-  for (const event of session.events) {
+  const events = collapsePairedShellEvents(session.events || []);
+  for (const event of events) {
     if (event.type === 'compact' || event.event === 'preCompact') {
       compactAfterCall.push(idx);
       continue;
@@ -1050,11 +1052,17 @@ function adviseFromSessions(analyses) {
 
   if (hotFiles.length) {
     const top = hotFiles[0];
+    const combinedImpact = sumImpacts(hotFiles.map((file) => file.impact).filter(Boolean));
+    const byCount = [...hotFiles].sort((a, b) => b.reads - a.reads || b.sessions - a.sessions)[0];
+    const countNote =
+      byCount && byCount.path !== top.path
+        ? ` Hottest by read count: "${byCount.path}" ×${byCount.reads}.`
+        : '';
     candidates.push({
       score: 40 + top.reads,
-      impact: top.impact,
+      impact: combinedImpact || top.impact,
       title: 'Hot files repeatedly re-read',
-      evidence: `"${top.path}" was read ${top.reads} times across ${top.sessions} session(s). ${hotFiles.length} hot file(s) detected${formatImpactSuffix(top.impact)}.`,
+      evidence: `"${top.path}" was read ${top.reads} times across ${top.sessions} session(s) and has the highest estimated re-read impact. ${hotFiles.length} hot file(s) detected${formatImpactSuffix(combinedImpact || top.impact)}.${countNote}`,
       experiment:
         'Re-read a file only after it changed or when a different region is needed. Slice with offset/limit only for large files; do not force tight slices around every symbol.',
       session_ids: sessionIdsOrAll(top.session_ids || []),
@@ -1076,7 +1084,7 @@ function adviseFromSessions(analyses) {
       title: 'Large prompt volume per turn',
       evidence: `Average input is ${avgPromptPerTurn} tokens per LLM turn across ${measuredLabel} measured session(s). Cache-hit rate is ${cacheShare}% — higher is better, and it does not cancel a large baseline prompt. Estimated spend ${formatCost(totals.totalCost)}.`,
       experiment:
-        'Do not add another always-on rule. Scope or shorten existing `.cursor/rules` files, then compare input tokens per turn with `tokenprof compare`.',
+        'Do not add another always-on rule. On a long session, most tokens/turn usually come from accumulated history and early tool output. Split long tasks or start a new chat between subtasks, quiet early shell dumps, and shorten `.cursor/rules` only when those files are a material share of the prompt. Compare with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.largePromptSessionIds),
     });
   }
