@@ -363,7 +363,7 @@ describe('optimize CLI non-regression', () => {
   it('prints a compact scoped brief from the CLI', () => {
     const version = runCli(['--version'], { cwd: dir });
     assert.equal(version.status, 0, version.stderr);
-    assert.equal(version.stdout.trim(), '1.8.1');
+    assert.equal(version.stdout.trim(), '1.9.0');
 
     const brief = runCli(['optimize', '--session', SESSION_ID], { cwd: dir });
     assert.equal(brief.status, 0, brief.stderr);
