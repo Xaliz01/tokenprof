@@ -552,4 +552,5 @@ module.exports = {
   parseRuleScope,
   summarizeAlwaysOnRules,
   truncateObservedCommand,
+  listExistingAgentFiles,
 };
