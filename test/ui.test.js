@@ -144,6 +144,11 @@ describe('tokenprof ui', () => {
     assert.match(res.body, /id="tabOptimize"/);
     assert.match(res.body, /id="viewOptimize"/);
     assert.match(res.body, /function renderOptimize/);
+    assert.match(res.body, /id="tabAudit"/);
+    assert.match(res.body, /id="viewAudit"/);
+    assert.match(res.body, /kpi-label">Readiness score/);
+    assert.match(res.body, /kpi-label">Fixed tokens\/turn/);
+    assert.match(res.body, /Copy audit prompt/);
     assert.match(res.body, /\/api\/verdict/);
     assert.match(res.body, /toLocaleString/);
     assert.match(res.body, /function displaySignalMessage/);

@@ -30,7 +30,7 @@ Usage:
   tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]
   tokenprof optimize --check-rule <path> [--existing]
   tokenprof optimize --verdict <before> <after> [--task <id>] [--json]
-  tokenprof audit [dir] [--sessions <path>] [--redact] [--json] [-o|--out [path]]
+  tokenprof audit [dir] [--sessions <path>] [--copy] [--redact] [--json] [-o|--out [path]]
   tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
   tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
 
