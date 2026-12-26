@@ -595,6 +595,63 @@
       font-size: 13px;
       margin: 0 0 14px;
     }
+    .tag-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .tag-pill .tag-remove {
+      cursor: pointer;
+      opacity: 0.6;
+      font-size: 13px;
+      line-height: 1;
+    }
+    .tag-pill .tag-remove:hover { opacity: 1; }
+    .tag-input-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-top: 8px;
+    }
+    .tag-input-row input {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+      width: 120px;
+    }
+    .tag-input-row button {
+      font-size: 12px;
+      padding: 4px 10px;
+    }
+    .approve-btn { font-size: 12px; padding: 4px 10px; }
+    .approve-btn.approved {
+      background: var(--ok-soft);
+      border-color: var(--ok);
+      color: var(--ok);
+    }
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      align-items: center;
+    }
+    .filter-row select {
+      font-size: 12px;
+      padding: 3px 8px;
+    }
     .hidden { display: none !important; }
     .btn-copied {
       background: var(--ok-soft, rgba(34, 197, 94, 0.15)) !important;
@@ -672,6 +729,17 @@
         <div class="layout-split">
           <div class="panel">
             <div class="panel-header">Sessions</div>
+            <div class="filter-row" id="sessionFilterRow">
+              <select id="filterStatus" title="Filter by approval status">
+                <option value="">All</option>
+                <option value="approved">Approved</option>
+                <option value="failed">Failed</option>
+                <option value="unmarked">Unmarked</option>
+              </select>
+              <select id="filterTag" title="Filter by tag">
+                <option value="">All tags</option>
+              </select>
+            </div>
             <ul class="session-list" id="sessionList"></ul>
           </div>
           <div class="stack" id="sessionDetail"></div>
@@ -740,6 +808,8 @@
     optimizePrompt: '',
     optimizePromptKey: '',
     auditPrompt: '',
+    filterStatus: '',
+    filterTag: '',
   };
 
   var el = {
@@ -772,6 +842,9 @@
     adviseSession: document.getElementById('adviseSession'),
     adviseScope: document.getElementById('adviseScope'),
     statusLine: document.getElementById('statusLine'),
+    filterStatus: document.getElementById('filterStatus'),
+    filterTag: document.getElementById('filterTag'),
+    sessionFilterRow: document.getElementById('sessionFilterRow'),
   };
 
   function escapeHtml(value) {
@@ -1007,6 +1080,58 @@
       });
   }
 
+  function postApi(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+    }).then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) throw new Error(data && data.error ? data.error : 'HTTP ' + res.status);
+        return data;
+      });
+    });
+  }
+
+  function approveSession(sessionId, approved, taskId) {
+    var body = { approved: approved === null ? null : Boolean(approved) };
+    if (taskId !== undefined) body.task_id = taskId;
+    return postApi('/api/sessions/' + encodeURIComponent(sessionId) + '/approve', body)
+      .then(function () { return fetchData(); })
+      .catch(function (err) {
+        showError('Approve failed: ' + (err && err.message ? err.message : String(err)));
+      });
+  }
+
+  function setSessionTags(sessionId, tags) {
+    return postApi('/api/sessions/' + encodeURIComponent(sessionId) + '/tags', { tags: tags })
+      .then(function () { return fetchData(); })
+      .catch(function (err) {
+        showError('Tag update failed: ' + (err && err.message ? err.message : String(err)));
+      });
+  }
+
+  function addSessionTag(sessionId, tag) {
+    return postApi('/api/sessions/' + encodeURIComponent(sessionId) + '/tags', { add: [tag] })
+      .then(function () { return fetchData(); })
+      .catch(function (err) {
+        showError('Tag add failed: ' + (err && err.message ? err.message : String(err)));
+      });
+  }
+
+  function removeSessionTag(sessionId, tag) {
+    return postApi('/api/sessions/' + encodeURIComponent(sessionId) + '/tags', { remove: [tag] })
+      .then(function () { return fetchData(); })
+      .catch(function (err) {
+        showError('Tag remove failed: ' + (err && err.message ? err.message : String(err)));
+      });
+  }
+
+  function isMutationAllowed() {
+    return !(state.data && state.data.redact_locked);
+  }
+
   function fetchData() {
     el.refreshBtn.disabled = true;
     return fetch(apiUrl(), { cache: 'no-store' })
@@ -1080,7 +1205,12 @@
     var stateName = !outcome || outcome.success == null ? 'unmarked' : outcome.success ? 'pass' : 'fail';
     var label = stateName === 'pass' ? 'pass' : stateName === 'fail' ? 'fail' : 'unmarked';
     if (outcome && outcome.task_id) label += ' · ' + outcome.task_id;
-    return '<span class="outcome-pill ' + stateName + '">' + escapeHtml(label) + '</span>';
+    var html = '<span class="outcome-pill ' + stateName + '">' + escapeHtml(label) + '</span>';
+    var tags = (outcome && outcome.tags) || [];
+    for (var i = 0; i < tags.length; i++) {
+      html += ' <span class="tag-pill">' + escapeHtml(tags[i]) + '</span>';
+    }
+    return html;
   }
 
   function outcomeText(outcome) {
@@ -1092,8 +1222,43 @@
     return result;
   }
 
+  function collectAllTags(sessions) {
+    var tagSet = {};
+    (sessions || []).forEach(function (s) {
+      ((s.outcome && s.outcome.tags) || []).forEach(function (t) { tagSet[t] = true; });
+    });
+    return Object.keys(tagSet).sort();
+  }
+
+  function fillFilterTag(sessions) {
+    var tags = collectAllTags(sessions);
+    var prev = state.filterTag;
+    el.filterTag.innerHTML = '<option value="">All tags</option>' + tags.map(function (t) {
+      return '<option value="' + escapeHtml(t) + '">' + escapeHtml(t) + '</option>';
+    }).join('');
+    if (prev && tags.indexOf(prev) !== -1) {
+      el.filterTag.value = prev;
+    } else {
+      el.filterTag.value = '';
+      state.filterTag = '';
+    }
+  }
+
+  function filterSessions(sessions) {
+    return sessions.filter(function (s) {
+      var outcome = s.outcome || {};
+      if (state.filterStatus === 'approved' && outcome.success !== true) return false;
+      if (state.filterStatus === 'failed' && outcome.success !== false) return false;
+      if (state.filterStatus === 'unmarked' && outcome.success != null) return false;
+      if (state.filterTag && (!outcome.tags || outcome.tags.indexOf(state.filterTag) === -1)) return false;
+      return true;
+    });
+  }
+
   function renderSessionList(sessions) {
-    var newestFirst = sessions.slice().reverse();
+    fillFilterTag(sessions);
+    var filtered = filterSessions(sessions);
+    var newestFirst = filtered.slice().reverse();
     el.sessionList.innerHTML = newestFirst.map(function (s) {
       var selected = s.session_id === state.selectedId ? ' selected' : '';
       var models = (s.models || []).join(', ') || '—';
@@ -1218,6 +1383,45 @@
       '<tbody>' + rows + '</tbody></table></div></div>';
   }
 
+  function renderApproveControl(detail, summary) {
+    if (!isMutationAllowed()) return '';
+    var outcome = (summary && summary.outcome) || {};
+    var isApproved = outcome.success === true;
+    var isFailed = outcome.success === false;
+    var sid = escapeHtml(detail.session_id);
+    var html = '<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">';
+    html += '<span style="font-size:12px;color:var(--text-muted)">Status:</span> ';
+    html += '<button type="button" class="approve-btn' + (isApproved ? ' approved' : '') +
+      '" data-approve-id="' + sid + '" data-approve-value="true" title="Mark as approved / passed">' +
+      (isApproved ? 'Approved' : 'Approve') + '</button>';
+    html += '<button type="button" class="approve-btn' + (isFailed ? ' approved" style="background:var(--danger-soft);border-color:var(--danger);color:var(--danger)' : '') +
+      '" data-approve-id="' + sid + '" data-approve-value="false" title="Mark as failed">' +
+      (isFailed ? 'Failed' : 'Fail') + '</button>';
+    if (isApproved || isFailed) {
+      html += '<button type="button" class="approve-btn" data-approve-id="' + sid +
+        '" data-approve-value="clear" title="Remove approval status">Clear</button>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderTagControl(detail, summary) {
+    if (!isMutationAllowed()) return '';
+    var outcome = (summary && summary.outcome) || {};
+    var tags = outcome.tags || [];
+    var sid = escapeHtml(detail.session_id);
+    var html = '<div class="tag-input-row" data-tag-session="' + sid + '">';
+    for (var i = 0; i < tags.length; i++) {
+      html += '<span class="tag-pill">' + escapeHtml(tags[i]) +
+        ' <span class="tag-remove" data-tag-remove="' + escapeHtml(tags[i]) +
+        '" data-tag-session-id="' + sid + '" title="Remove tag">×</span></span>';
+    }
+    html += '<input type="text" id="tagInput" placeholder="Add tag…" maxlength="64" />';
+    html += '<button type="button" id="tagAddBtn" data-tag-add-session="' + sid + '">Add</button>';
+    html += '</div>';
+    return html;
+  }
+
   function renderSessionDetail(detail, summary) {
     if (!detail) {
       el.sessionDetail.innerHTML = '<div class="panel"><div class="panel-body status-line">Select a session</div></div>';
@@ -1252,6 +1456,8 @@
       (source ? ' · ' + escapeHtml(source) : '') +
       '</div>' +
       '<div class="session-sub">' + escapeHtml(outcomeText(summary && summary.outcome)) + '</div>' +
+      renderApproveControl(detail, summary) +
+      renderTagControl(detail, summary) +
       '<div class="session-actions">' +
       '<button type="button" id="sessionOptimizeBtn" data-session-id="' +
       escapeHtml(detail.session_id) +
@@ -1383,8 +1589,9 @@
       var outcome = s.outcome && s.outcome.success === true ? 'pass' : s.outcome && s.outcome.success === false ? 'fail' : 'unmarked';
       var subCount = Number(s.subagents && s.subagents.started) || 0;
       var subBit = subCount ? ' · ' + subCount + ' subagent' + (subCount === 1 ? '' : 's') : '';
+      var tagBit = (s.outcome && s.outcome.tags && s.outcome.tags.length) ? ' [' + s.outcome.tags.join(', ') + ']' : '';
       return '<option value="' + escapeHtml(s.session_id) + '">' +
-        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + subBit + ' · ' + outcome) +
+        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + subBit + ' · ' + outcome + tagBit) +
         '</option>';
     }).join('');
     var prevA = el.compareA.value;
@@ -1622,8 +1829,9 @@
     el.adviseSession.innerHTML = '<option value="">All sessions</option>' + newestFirst.map(function (s) {
       var subCount = Number(s.subagents && s.subagents.started) || 0;
       var subBit = subCount ? ' · ' + subCount + ' subagent' + (subCount === 1 ? '' : 's') : '';
+      var tagBit = (s.outcome && s.outcome.tags && s.outcome.tags.length) ? ' [' + s.outcome.tags.join(', ') + ']' : '';
       return '<option value="' + escapeHtml(s.session_id) + '">' +
-        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + subBit) +
+        escapeHtml(shortId(s.session_id) + ' · ' + (s.estimated_cost_fmt || formatCost(s.estimated_cost)) + subBit + tagBit) +
         '</option>';
     }).join('');
     if (prev && newestFirst.some(function (s) { return s.session_id === prev; })) {
@@ -1971,9 +2179,38 @@
     render();
   });
   el.sessionDetail.addEventListener('click', function (ev) {
-    var btn = ev.target.closest('#sessionOptimizeBtn');
-    if (!btn) return;
-    copyOptimizePrompt(btn, btn.getAttribute('data-session-id'));
+    var optimizeBtn = ev.target.closest('#sessionOptimizeBtn');
+    if (optimizeBtn) {
+      copyOptimizePrompt(optimizeBtn, optimizeBtn.getAttribute('data-session-id'));
+      return;
+    }
+    var approveBtn = ev.target.closest('[data-approve-id]');
+    if (approveBtn) {
+      var sid = approveBtn.getAttribute('data-approve-id');
+      var val = approveBtn.getAttribute('data-approve-value');
+      if (val === 'clear') {
+        approveSession(sid, null);
+      } else {
+        approveSession(sid, val === 'true');
+      }
+      return;
+    }
+    var removeTag = ev.target.closest('[data-tag-remove]');
+    if (removeTag) {
+      var tagSid = removeTag.getAttribute('data-tag-session-id');
+      var tagName = removeTag.getAttribute('data-tag-remove');
+      removeSessionTag(tagSid, tagName);
+      return;
+    }
+    var addBtn = ev.target.closest('[data-tag-add-session]');
+    if (addBtn) {
+      var input = document.getElementById('tagInput');
+      var newTag = input && input.value.trim();
+      if (newTag) {
+        addSessionTag(addBtn.getAttribute('data-tag-add-session'), newTag);
+      }
+      return;
+    }
   });
   el.compareA.addEventListener('change', renderCompare);
   el.compareB.addEventListener('change', renderCompare);
@@ -1991,6 +2228,20 @@
     if (!btn) return;
     state.adviseSessionId = btn.getAttribute('data-advise-session') || '';
     renderAdvise();
+  });
+  el.sessionDetail.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && ev.target.id === 'tagInput') {
+      var addBtn = document.getElementById('tagAddBtn');
+      if (addBtn) addBtn.click();
+    }
+  });
+  el.filterStatus.addEventListener('change', function () {
+    state.filterStatus = el.filterStatus.value;
+    render();
+  });
+  el.filterTag.addEventListener('change', function () {
+    state.filterTag = el.filterTag.value;
+    render();
   });
 
   initTheme();

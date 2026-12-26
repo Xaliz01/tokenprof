@@ -48,7 +48,7 @@ function setAnnotation(workspaceRoot, sessionId, patch) {
 function sessionOutcome(workspaceRoot, sessionId) {
   const note = getAnnotation(workspaceRoot, sessionId);
   if (!note) {
-    return { task_id: null, success: null, check: null, marked: false };
+    return { task_id: null, success: null, check: null, marked: false, tags: [] };
   }
   return {
     task_id: note.task_id || null,
@@ -56,6 +56,7 @@ function sessionOutcome(workspaceRoot, sessionId) {
     check: note.check || null,
     exit_code: note.exit_code ?? null,
     marked: true,
+    tags: Array.isArray(note.tags) ? note.tags : [],
   };
 }
 
