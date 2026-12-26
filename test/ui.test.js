@@ -15,6 +15,7 @@ const {
 } = require('./helpers');
 const { startUiServer } = require('../src/commands/ui');
 const { formatCompactTokens, formatTokenSummary } = require('../src/lib/format');
+const { getAnnotation, readAnnotations } = require('../src/lib/annotations');
 
 function httpGet(url) {
   return new Promise((resolve, reject) => {
@@ -31,6 +32,37 @@ function httpGet(url) {
         });
       })
       .on('error', reject);
+  });
+}
+
+function httpPost(url, body) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const parsed = new URL(url);
+    const opts = {
+      hostname: parsed.hostname,
+      port: parsed.port,
+      path: parsed.pathname,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+      },
+    };
+    const req = http.request(opts, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
+    });
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
   });
 }
 
@@ -482,5 +514,221 @@ describe('inspect/report/compare compact token display', () => {
     assert.ok(inputRow);
     assert.equal(inputRow.a_raw, 20000);
     assert.equal(inputRow.b_raw, 5000);
+  });
+});
+
+describe('tokenprof ui — session approve & tag API', () => {
+  let dir;
+  let started;
+
+  beforeEach(() => {
+    dir = makeTempWorkspace('tokenprof-ui-approve-');
+    writeSessions(dir, [...sampleSessionEvents(), ...sampleSessionB()]);
+  });
+
+  afterEach(async () => {
+    if (started) {
+      await started.close();
+      started = null;
+    }
+    rmTemp(dir);
+  });
+
+  it('POST /api/sessions/:id/approve sets success=true and persists', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', { approved: true });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.session_id, 'sess-alpha-11111111');
+    assert.equal(body.success, true);
+
+    const annotation = getAnnotation(dir, 'sess-alpha-11111111');
+    assert.equal(annotation.success, true);
+    assert.equal(annotation.source, 'ui');
+  });
+
+  it('POST /api/sessions/:id/approve sets success=false (fail)', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', { approved: false });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.success, false);
+  });
+
+  it('POST /api/sessions/:id/approve with null clears approval', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', { approved: true });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', { approved: null });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.success, null);
+  });
+
+  it('POST /api/sessions/:id/approve with task_id persists it', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', {
+      approved: true,
+      task_id: 'fix-login',
+    });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.equal(body.task_id, 'fix-login');
+
+    const annotation = getAnnotation(dir, 'sess-alpha-11111111');
+    assert.equal(annotation.task_id, 'fix-login');
+  });
+
+  it('POST /api/sessions/:id/approve returns 400 for invalid body', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', { approved: 'yes' });
+    assert.equal(res.status, 400);
+    const body = JSON.parse(res.body);
+    assert.match(body.error, /approved/);
+  });
+
+  it('POST /api/sessions/:id/approve returns 404 for unknown session', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/nonexistent-session/approve', { approved: true });
+    assert.equal(res.status, 404);
+  });
+
+  it('POST /api/sessions/:id/tags sets tags', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/tags', {
+      tags: ['baseline', 'v1'],
+    });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.deepEqual(body.tags, ['baseline', 'v1']);
+
+    const annotation = getAnnotation(dir, 'sess-alpha-11111111');
+    assert.deepEqual(annotation.tags, ['baseline', 'v1']);
+  });
+
+  it('POST /api/sessions/:id/tags add/remove incrementally', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    await httpPost(started.url + '/api/sessions/sess-alpha-11111111/tags', { tags: ['baseline', 'v1'] });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/tags', {
+      add: ['v2'],
+      remove: ['v1'],
+    });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.deepEqual(body.tags, ['baseline', 'v2']);
+  });
+
+  it('POST /api/sessions/:id/tags returns 400 for invalid body', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/tags', { wrong: true });
+    assert.equal(res.status, 400);
+  });
+
+  it('POST /api/sessions/:id/tags deduplicates tags', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/tags', {
+      tags: ['baseline', 'baseline', 'v1'],
+    });
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.body);
+    assert.deepEqual(body.tags, ['baseline', 'v1']);
+  });
+
+  it('POST returns 404 for unknown route', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/unknown', {});
+    assert.equal(res.status, 404);
+  });
+
+  it('POST returns 400 for invalid session id characters', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpPost(started.url + '/api/sessions/' + encodeURIComponent('sess<script>') + '/approve', { approved: true });
+    assert.equal(res.status, 400);
+    const body = JSON.parse(res.body);
+    assert.match(body.error, /Invalid session id/);
+  });
+
+  it('GET /api/data includes tags in outcome', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', { approved: true });
+    await httpPost(started.url + '/api/sessions/sess-alpha-11111111/tags', { tags: ['baseline'] });
+    const res = await httpGet(started.url + '/api/data');
+    const data = JSON.parse(res.body);
+    const session = data.sessions.find((s) => s.session_id === 'sess-alpha-11111111');
+    assert.ok(session);
+    assert.equal(session.outcome.success, true);
+    assert.deepEqual(session.outcome.tags, ['baseline']);
+  });
+
+  it('approve and tags survive server restart', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', { approved: true, task_id: 'widget' });
+    await httpPost(started.url + '/api/sessions/sess-alpha-11111111/tags', { tags: ['stable'] });
+    await started.close();
+    started = null;
+
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpGet(started.url + '/api/data');
+    const data = JSON.parse(res.body);
+    const session = data.sessions.find((s) => s.session_id === 'sess-alpha-11111111');
+    assert.equal(session.outcome.success, true);
+    assert.equal(session.outcome.task_id, 'widget');
+    assert.deepEqual(session.outcome.tags, ['stable']);
+  });
+});
+
+describe('tokenprof ui — --redact blocks mutations', () => {
+  let dir;
+  let started;
+
+  beforeEach(() => {
+    dir = makeTempWorkspace('tokenprof-ui-redact-mut-');
+    writeSessions(dir, [...sampleSessionEvents()]);
+  });
+
+  afterEach(async () => {
+    if (started) {
+      await started.close();
+      started = null;
+    }
+    rmTemp(dir);
+  });
+
+  it('POST /api/sessions/:id/approve returns 403 in --redact mode', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir, redact: true });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/approve', { approved: true });
+    assert.equal(res.status, 403);
+    const body = JSON.parse(res.body);
+    assert.match(body.error, /redact/i);
+  });
+
+  it('POST /api/sessions/:id/tags returns 403 in --redact mode', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir, redact: true });
+    const res = await httpPost(started.url + '/api/sessions/sess-alpha-11111111/tags', { tags: ['test'] });
+    assert.equal(res.status, 403);
+  });
+
+  it('existing annotations remain visible (but not mutable) in --redact mode', async () => {
+    const { setAnnotation } = require('../src/lib/annotations');
+    setAnnotation(dir, 'sess-alpha-11111111', { success: true, task_id: 'widget', tags: ['baseline'] });
+
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir, redact: true });
+    const res = await httpGet(started.url + '/api/data');
+    const data = JSON.parse(res.body);
+    const session = data.sessions.find((s) => s.session_id === 'sess-alpha-11111111');
+    assert.equal(session.outcome.success, true);
+    assert.deepEqual(session.outcome.tags, ['baseline']);
+    assert.equal(data.redact_locked, true);
+  });
+
+  it('dashboard HTML includes approve button and tag input markup', async () => {
+    started = await startUiServer({ port: 0, portExplicit: true, root: dir, cwd: dir });
+    const res = await httpGet(started.url + '/');
+    assert.match(res.body, /data-approve-id/);
+    assert.match(res.body, /tagInput/);
+    assert.match(res.body, /filterStatus/);
+    assert.match(res.body, /filterTag/);
+    assert.match(res.body, /isMutationAllowed/);
+    assert.match(res.body, /tag-pill/);
+    assert.match(res.body, /approve-btn/);
   });
 });
