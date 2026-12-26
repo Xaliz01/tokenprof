@@ -8,6 +8,8 @@ const { buildUiData } = require('../lib/ui-data');
 const { buildOptimizeData } = require('../lib/optimize');
 const { buildUiLoop } = require('../lib/ui-loop');
 const { buildOptimizeVerdict } = require('../lib/optimize-verdict');
+const { runAudit, redactAuditResult } = require('../lib/audit');
+const { createRedactor } = require('../lib/redact');
 
 const DEFAULT_PORT = 4173;
 const HOST = '127.0.0.1';
@@ -200,6 +202,44 @@ function createUiServer(options = {}) {
           const code = err && err.code;
           const status = code === 'SESSION_NOT_FOUND' || code === 'AMBIGUOUS_SESSION' ? 404 : 500;
           sendJson(res, status, {
+            error: err && err.message ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      if (pathname === '/api/audit') {
+        const requestRedact =
+          query.redact === '1' || query.redact === 'true' || query.redact === 'yes';
+        try {
+          const auditRoot = dataOptions.root
+            ? path.resolve(dataOptions.root)
+            : dataOptions.cwd
+              ? path.resolve(dataOptions.cwd)
+              : process.cwd();
+          let payload = runAudit(auditRoot);
+          if (redactLocked || requestRedact) {
+            const repoName = path.basename(auditRoot);
+            const redactor = createRedactor({ repoName });
+            for (const f of payload.details.file_sizing.oversized || []) {
+              redactor.redactPath(f.path);
+            }
+            payload = redactAuditResult(payload, redactor);
+            payload.redact = true;
+          }
+          if (method === 'HEAD') {
+            const body = JSON.stringify(payload);
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'Content-Length': Buffer.byteLength(body),
+            });
+            res.end();
+            return;
+          }
+          sendJson(res, 200, payload);
+        } catch (err) {
+          sendJson(res, 500, {
             error: err && err.message ? err.message : String(err),
           });
         }

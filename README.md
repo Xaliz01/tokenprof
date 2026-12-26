@@ -41,6 +41,7 @@ tokenprof report
 tokenprof inspect
 tokenprof advise
 tokenprof optimize --copy
+tokenprof audit
 tokenprof ui
 ```
 
@@ -145,7 +146,7 @@ tokenprof optimize --verdict sess-a sess-b --task fix-login
 
 ### `tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]`
 
-Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, Advise, and Optimize tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
+Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, Advise, Optimize, and Audit tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
 
 Overview shows whether each session is marked pass, fail, or unmarked, and how many subagents that parent session launched. The session detail keeps the session-wide waste panels and also splits re-reads, grep volume, noisy shell output, and waste signals across the parent and each subagent. Compare shows the same success-gated verdict as `tokenprof optimize --verdict`: GAIN, NO GAIN, or INVALID, plus parent vs subagent tool calls and the same per-actor waste split so two sessions that both used subagents stay readable. The Optimize tab lists the project conventions used by the prompt, checks existing `.cursor/rules` files for length and scoping, and summarizes bench runs when they exist. Marking a session and recording a bench run stay CLI actions, so the dashboard remains read-only.
 
@@ -176,6 +177,34 @@ tokenprof advise — 2 session(s)
    Try next: Re-read a file only after it changed or when a different region is needed.
 
 ```
+
+### `tokenprof audit [dir] [--sessions <path>] [--redact] [--json] [-o|--out [path]]`
+
+Static repository audit for LLM / AI coding agent readiness. Analyzes any local codebase (default `.`) for token-optimization best practices across Cursor, Claude Code, and Codex. Zero external calls — purely offline deterministic analysis.
+
+**Audit axes:**
+
+1. **Ignore & exploration noise** — Detects missing `.cursorignore` / `.claudeignore`, unignored build/cache directories (`dist/`, `build/`, `.next/`, …), lockfiles, minified bundles, source maps, snapshots, and large data files. Suggests concrete ignore entries.
+2. **Instruction & rule tax** — Parses `.cursor/rules/*.mdc` frontmatter, calculates `alwaysApply` token tax per turn, flags plain `.md` in rules (ignored by Cursor), orphan `.mdc` without scope, oversized `AGENTS.md` / `CLAUDE.md`, duplicate instruction files, and legacy `.cursorrules`.
+3. **MCP schema overhead** — Counts project-scoped MCP servers, estimates baseline schema token tax (~1,500 tokens/server/turn), warns when >3 servers configured. With session data, cross-checks configured servers against actual tool invocations to flag unused servers.
+4. **Source file sizing ("token bombs")** — Flags oversized source files (warning >400 lines, high >800 lines) with estimated single-read token cost. With session data, cross-references against read counts to surface high-impact hotspots.
+5. **File naming & grep ambiguity** — Detects excessive generic filename collisions (`utils.*`, `helpers.*`, `types.*`, `index.*`) that degrade agent grep/glob precision.
+6. **Agent ergonomics & discovery** — Checks for root `AGENTS.md` / `CLAUDE.md` with test/build/lint docs, placeholder test scripts, and tokenprof hooks.
+
+**Output:** Overall readiness score (0–100), estimated per-turn fixed context tax, findings grouped by severity (`high`, `medium`, `info`) with actionable fixes, and a suggested `.cursorignore` snippet.
+
+```bash
+tokenprof audit                           # audit current directory
+tokenprof audit /path/to/repo             # audit a specific repo
+tokenprof audit --json                    # machine-readable JSON output
+tokenprof audit --redact                  # anonymize paths and server names
+tokenprof audit --sessions path/to/file   # explicit sessions file for cross-referencing
+tokenprof audit -o                        # write to .tokenprof/reports/audit-<ts>.md
+```
+
+The `--sessions` flag overrides the default `.tokenprof/sessions.jsonl` path. When session data is available, audit cross-references MCP server usage and oversized file read counts for deeper findings.
+
+The local web dashboard (`tokenprof ui`) includes an **Audit** tab with the same analysis via `GET /api/audit`, honoring `--redact` lock mode.
 
 ### Turns, cache, and compaction
 

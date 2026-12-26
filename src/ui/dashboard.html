@@ -651,6 +651,7 @@
           <button type="button" data-tab="compare" id="tabCompare">Compare</button>
           <button type="button" data-tab="advise" id="tabAdvise">Advise</button>
           <button type="button" data-tab="optimize" id="tabOptimize">Optimize</button>
+          <button type="button" data-tab="audit" id="tabAudit">Audit</button>
         </div>
       </div>
     </header>
@@ -706,6 +707,16 @@
         <p class="loop-note">What tokenprof optimize uses for this repository. Copy the prompt, check a generated rule, then compare two successful sessions.</p>
         <div class="loop-grid" id="optimizeGrid"></div>
       </section>
+
+      <section id="viewAudit" class="hidden">
+        <p class="loop-note">Repository audit for LLM / AI coding agent readiness. Analyzes ignore patterns, instruction tax, MCP config, file sizing, naming, and agent ergonomics.</p>
+        <div id="auditScore" class="kpi-strip"></div>
+        <div id="auditFindings" class="advise-list"></div>
+        <div id="auditCursorignore" class="hidden" style="margin-top:16px">
+          <div class="panel-header">Suggested .cursorignore</div>
+          <pre id="auditCursorignoreContent" style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:12px;font-family:var(--font-mono);font-size:13px;overflow-x:auto;white-space:pre-wrap"></pre>
+        </div>
+      </section>
     </div>
 
     <div class="status-line" id="statusLine"></div>
@@ -742,6 +753,11 @@
     viewCompare: document.getElementById('viewCompare'),
     viewAdvise: document.getElementById('viewAdvise'),
     viewOptimize: document.getElementById('viewOptimize'),
+    viewAudit: document.getElementById('viewAudit'),
+    auditScore: document.getElementById('auditScore'),
+    auditFindings: document.getElementById('auditFindings'),
+    auditCursorignore: document.getElementById('auditCursorignore'),
+    auditCursorignoreContent: document.getElementById('auditCursorignoreContent'),
     optimizeGrid: document.getElementById('optimizeGrid'),
     compareA: document.getElementById('compareA'),
     compareB: document.getElementById('compareB'),
@@ -1028,8 +1044,10 @@
     el.viewCompare.classList.toggle('hidden', tab !== 'compare');
     el.viewAdvise.classList.toggle('hidden', tab !== 'advise');
     el.viewOptimize.classList.toggle('hidden', tab !== 'optimize');
+    el.viewAudit.classList.toggle('hidden', tab !== 'audit');
     if (tab === 'optimize') loadOptimizePreview();
     if (tab === 'compare') renderCompare();
+    if (tab === 'audit') loadAudit();
   }
 
   function renderKpis(overview) {
@@ -1772,6 +1790,68 @@
         var preview = document.getElementById('optimizePromptPreview');
         if (preview) preview.textContent = 'Could not load the prompt: ' + (err && err.message ? err.message : String(err));
       });
+  }
+
+  function loadAudit() {
+    var url = '/api/audit' + (wantRedact() ? '?redact=1' : '');
+    fetch(url, { cache: 'no-store' })
+      .then(function (res) {
+        return res.json().then(function (body) {
+          if (!res.ok) throw new Error(body && body.error ? body.error : 'HTTP ' + res.status);
+          return body;
+        });
+      })
+      .then(function (body) { renderAudit(body); })
+      .catch(function (err) {
+        el.auditFindings.innerHTML = '<p style="color:var(--danger)">Failed to load audit: ' +
+          escapeHtml(err && err.message ? err.message : String(err)) + '</p>';
+      });
+  }
+
+  function renderAudit(audit) {
+    var scoreColor = audit.score >= 70 ? 'var(--ok)' : audit.score >= 40 ? 'var(--warn)' : 'var(--danger)';
+    el.auditScore.innerHTML =
+      '<div class="kpi"><span class="kpi-value" style="color:' + scoreColor + '">' + audit.score + '/100</span>' +
+      '<span class="kpi-label">Readiness Score</span></div>' +
+      '<div class="kpi"><span class="kpi-value">~' + (audit.fixed_context_tax ? audit.fixed_context_tax.total_tokens : 0) + '</span>' +
+      '<span class="kpi-label">Fixed tokens/turn</span></div>' +
+      '<div class="kpi"><span class="kpi-value">' + (audit.findings ? audit.findings.length : 0) + '</span>' +
+      '<span class="kpi-label">Findings</span></div>' +
+      (audit.has_session_data ? '<div class="kpi"><span class="kpi-value">' + audit.session_events_count + '</span><span class="kpi-label">Session events</span></div>' : '');
+
+    var html = '';
+    var groups = { high: [], medium: [], info: [] };
+    (audit.findings || []).forEach(function (f) { (groups[f.severity] || groups.info).push(f); });
+
+    function renderGroup(label, color, items) {
+      if (!items.length) return '';
+      var out = '<h3 style="margin-top:16px;color:' + color + '">' + escapeHtml(label) + ' (' + items.length + ')</h3>';
+      items.forEach(function (f) {
+        out += '<div class="advise-card" style="border-left:3px solid ' + color + ';padding:12px 16px;margin-bottom:8px;background:var(--bg-elevated);border-radius:var(--radius)">';
+        out += '<strong>[' + escapeHtml(f.severity) + '] ' + escapeHtml(f.title) + '</strong>';
+        out += '<p style="margin:4px 0;color:var(--text-muted)">' + escapeHtml(f.message) + '</p>';
+        if (f.suggestion) out += '<p style="margin:4px 0;font-size:13px;color:var(--accent)">Fix: ' + escapeHtml(f.suggestion) + '</p>';
+        out += '</div>';
+      });
+      return out;
+    }
+
+    html += renderGroup('High', 'var(--danger)', groups.high);
+    html += renderGroup('Medium', 'var(--warn)', groups.medium);
+    html += renderGroup('Info', 'var(--text-muted)', groups.info);
+
+    if (!audit.findings || !audit.findings.length) {
+      html = '<p style="color:var(--ok)">No issues found. Repository is well-configured for LLM agents.</p>';
+    }
+
+    el.auditFindings.innerHTML = html;
+
+    if (audit.suggested_cursorignore && audit.suggested_cursorignore.length) {
+      el.auditCursorignore.classList.remove('hidden');
+      el.auditCursorignoreContent.textContent = '# Generated by tokenprof audit\n' + audit.suggested_cursorignore.join('\n');
+    } else {
+      el.auditCursorignore.classList.add('hidden');
+    }
   }
 
   function render() {

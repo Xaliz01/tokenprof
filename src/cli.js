@@ -12,6 +12,7 @@ const { uiCommand } = require('./commands/ui');
 const { markCommand, checkCommand } = require('./commands/mark');
 const { benchCommand } = require('./commands/bench');
 const { ingestCommand } = require('./commands/ingest');
+const { auditCommand } = require('./commands/audit');
 
 const USAGE = `tokenprof — local-first token profiler for AI coding agents
 
@@ -29,6 +30,7 @@ Usage:
   tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]
   tokenprof optimize --check-rule <path> [--existing]
   tokenprof optimize --verdict <before> <after> [--task <id>] [--json]
+  tokenprof audit [dir] [--sessions <path>] [--redact] [--json] [-o|--out [path]]
   tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
   tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
 
@@ -47,6 +49,7 @@ Options:
   --session <id>   optimize: target one session (id or prefix); else uses --last
   --copy           optimize: copy the prompt to the system clipboard
   --check-rule <path>  optimize: reject a generated rule that fails the quality bar
+  --sessions <path> audit: path to sessions.jsonl for cross-referencing (auto-reads .tokenprof/sessions.jsonl)
   --existing       optimize --check-rule: length and scoping only, for a rule already in the repo
   --verdict        optimize: success-gated GAIN / NO GAIN / INVALID for two sessions
   --redact         Anonymize paths, greps, and shell commands for safe sharing
@@ -107,6 +110,8 @@ async function run(argv) {
       return adviseCommand(parseArgs(rest));
     case 'optimize':
       return optimizeCommand(parseArgs(rest, { positional: ['sessionId'] }));
+    case 'audit':
+      return auditCommand(parseArgs(rest));
     case 'ui':
       return uiCommand(parseArgs(rest));
     default:
@@ -144,6 +149,7 @@ function parseArgs(argv, options = {}) {
     checkRule: null,
     verdict: false,
     existing: false,
+    sessions: null,
   };
 
   let i = 0;
@@ -214,7 +220,8 @@ function needsValue(key) {
     key === 'session' ||
     key === 'task' ||
     key === 'check' ||
-    key === 'check-rule'
+    key === 'check-rule' ||
+    key === 'sessions'
   );
 }
 
@@ -301,6 +308,9 @@ function assignFlag(result, key, value) {
       } else {
         result.out = String(value);
       }
+      break;
+    case 'sessions':
+      result.sessions = String(value);
       break;
     case 'help':
       result.help = true;
