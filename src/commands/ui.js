@@ -8,7 +8,7 @@ const { buildUiData } = require('../lib/ui-data');
 const { buildOptimizeData } = require('../lib/optimize');
 const { buildUiLoop } = require('../lib/ui-loop');
 const { buildOptimizeVerdict } = require('../lib/optimize-verdict');
-const { runAudit, redactAuditResult } = require('../lib/audit');
+const { runAudit, redactAuditResult, buildAuditPrompt } = require('../lib/audit');
 const { createRedactor } = require('../lib/redact');
 
 const DEFAULT_PORT = 4173;
@@ -227,6 +227,7 @@ function createUiServer(options = {}) {
             payload = redactAuditResult(payload, redactor);
             payload.redact = true;
           }
+          payload.prompt = buildAuditPrompt(payload);
           if (method === 'HEAD') {
             const body = JSON.stringify(payload);
             res.writeHead(200, {

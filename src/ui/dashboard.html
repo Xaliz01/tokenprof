@@ -709,8 +709,12 @@
       </section>
 
       <section id="viewAudit" class="hidden">
-        <p class="loop-note">Repository audit for LLM / AI coding agent readiness. Analyzes ignore patterns, instruction tax, MCP config, file sizing, naming, and agent ergonomics.</p>
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+          <p class="loop-note" style="margin:0;flex:1">Repository audit for LLM / AI coding agent readiness. Analyzes ignore patterns, instruction tax, MCP config, file sizing, naming, and agent ergonomics.</p>
+          <button type="button" id="auditCopyBtn" title="Copy an LLM-ready audit prompt with all findings and fixes">Copy audit prompt</button>
+        </div>
         <div id="auditScore" class="kpi-strip"></div>
+        <p class="status-line" id="auditKpiLegend">Readiness score starts at 100 and drops for each finding (high −12, medium −5, info −1). Fixed tokens/turn is the always-on rule tax plus estimated MCP schema overhead paid on every turn. Findings is the issue count. Session events appears when recorded sessions are used to cross-check unused MCP servers and oversized-file hotspots.</p>
         <div id="auditFindings" class="advise-list"></div>
         <div id="auditCursorignore" class="hidden" style="margin-top:16px">
           <div class="panel-header">Suggested .cursorignore</div>
@@ -735,6 +739,7 @@
     verdictSeq: 0,
     optimizePrompt: '',
     optimizePromptKey: '',
+    auditPrompt: '',
   };
 
   var el = {
@@ -758,6 +763,7 @@
     auditFindings: document.getElementById('auditFindings'),
     auditCursorignore: document.getElementById('auditCursorignore'),
     auditCursorignoreContent: document.getElementById('auditCursorignoreContent'),
+    auditCopyBtn: document.getElementById('auditCopyBtn'),
     optimizeGrid: document.getElementById('optimizeGrid'),
     compareA: document.getElementById('compareA'),
     compareB: document.getElementById('compareB'),
@@ -1816,15 +1822,30 @@
   }
 
   function renderAudit(audit) {
+    state.auditPrompt = audit.prompt || '';
     var scoreColor = audit.score >= 70 ? 'var(--ok)' : audit.score >= 40 ? 'var(--warn)' : 'var(--danger)';
     el.auditScore.innerHTML =
-      '<div class="kpi"><span class="kpi-value" style="color:' + scoreColor + '">' + audit.score + '/100</span>' +
-      '<span class="kpi-label">Readiness Score</span></div>' +
-      '<div class="kpi"><span class="kpi-value">~' + (audit.fixed_context_tax ? audit.fixed_context_tax.total_tokens : 0) + '</span>' +
-      '<span class="kpi-label">Fixed tokens/turn</span></div>' +
-      '<div class="kpi"><span class="kpi-value">' + (audit.findings ? audit.findings.length : 0) + '</span>' +
-      '<span class="kpi-label">Findings</span></div>' +
-      (audit.has_session_data ? '<div class="kpi"><span class="kpi-value">' + audit.session_events_count + '</span><span class="kpi-label">Session events</span></div>' : '');
+      '<div class="kpi" title="Starts at 100. Each high finding subtracts 12, medium 5, info 1. Floor is 0.">' +
+        '<div class="kpi-label">Readiness score</div>' +
+        '<div class="kpi-value" style="color:' + scoreColor + '">' + escapeHtml(String(audit.score) + '/100') + '</div>' +
+      '</div>' +
+      '<div class="kpi" title="Estimated tokens injected on every turn: alwaysApply rules plus MCP schema overhead (~1500 tokens per configured server).">' +
+        '<div class="kpi-label">Fixed tokens/turn</div>' +
+        '<div class="kpi-value">~' + escapeHtml(String(audit.fixed_context_tax ? audit.fixed_context_tax.total_tokens : 0)) + '</div>' +
+      '</div>' +
+      '<div class="kpi" title="Number of audit findings across all axes, grouped later as high, medium, and info.">' +
+        '<div class="kpi-label">Findings</div>' +
+        '<div class="kpi-value">' + escapeHtml(String(audit.findings ? audit.findings.length : 0)) + '</div>' +
+      '</div>' +
+      (audit.has_session_data
+        ? '<div class="kpi" title="Recorded session events used to flag unused MCP servers and oversized files that are frequently read.">' +
+            '<div class="kpi-label">Session events</div>' +
+            '<div class="kpi-value">' + escapeHtml(String(audit.session_events_count)) + '</div>' +
+          '</div>'
+        : '<div class="kpi" title="No .tokenprof/sessions.jsonl was found, so unused-MCP and hotspot cross-checks are skipped.">' +
+            '<div class="kpi-label">Session events</div>' +
+            '<div class="kpi-value">—</div>' +
+          '</div>');
 
     var html = '';
     var groups = { high: [], medium: [], info: [] };
@@ -1899,6 +1920,30 @@
   el.refreshBtn.addEventListener('click', function () { fetchData(); });
   el.optimizeCopyBtn.addEventListener('click', function () {
     copyOptimizePrompt(el.optimizeCopyBtn, null);
+  });
+  el.auditCopyBtn.addEventListener('click', function () {
+    var prompt = state.auditPrompt;
+    if (!prompt) {
+      el.auditCopyBtn.textContent = 'No audit data yet';
+      setTimeout(function () { el.auditCopyBtn.textContent = 'Copy audit prompt'; }, 2000);
+      return;
+    }
+    el.auditCopyBtn.disabled = true;
+    var done = function () { flashCopied(el.auditCopyBtn); };
+    var fail = function () {
+      el.auditCopyBtn.textContent = 'Copy failed';
+      el.auditCopyBtn.disabled = false;
+      setTimeout(function () { el.auditCopyBtn.textContent = 'Copy audit prompt'; }, 2000);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(prompt).then(done).catch(function () {
+        if (copyTextFallback(prompt)) done(); else fail();
+      });
+    } else if (copyTextFallback(prompt)) {
+      done();
+    } else {
+      fail();
+    }
   });
   el.themeToggle.addEventListener('click', function () {
     var cur = document.documentElement.getAttribute('data-theme') || 'dark';

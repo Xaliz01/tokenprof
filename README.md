@@ -178,7 +178,7 @@ tokenprof advise — 2 session(s)
 
 ```
 
-### `tokenprof audit [dir] [--sessions <path>] [--redact] [--json] [-o|--out [path]]`
+### `tokenprof audit [dir] [--sessions <path>] [--copy] [--redact] [--json] [-o|--out [path]]`
 
 Static repository audit for LLM / AI coding agent readiness. Analyzes any local codebase (default `.`) for token-optimization best practices across Cursor, Claude Code, and Codex. Zero external calls — purely offline deterministic analysis.
 
@@ -193,10 +193,18 @@ Static repository audit for LLM / AI coding agent readiness. Analyzes any local 
 
 **Output:** Overall readiness score (0–100), estimated per-turn fixed context tax, findings grouped by severity (`high`, `medium`, `info`) with actionable fixes, and a suggested `.cursorignore` snippet.
 
+The dashboard Audit tab shows four indicators:
+
+- **Readiness score** — starts at 100. Each high finding subtracts 12, medium 5, info 1. Floor is 0.
+- **Fixed tokens/turn** — estimated tokens injected on every turn: `alwaysApply` rules plus MCP schema overhead (~1,500 tokens per configured server).
+- **Findings** — number of issues found across all audit axes.
+- **Session events** — recorded events from `.tokenprof/sessions.jsonl` used to flag unused MCP servers and oversized files that are frequently read. Shows `—` when no session file is present.
+
 ```bash
 tokenprof audit                           # audit current directory
 tokenprof audit /path/to/repo             # audit a specific repo
 tokenprof audit --json                    # machine-readable JSON output
+tokenprof audit --copy                    # copy LLM-ready audit prompt to clipboard
 tokenprof audit --redact                  # anonymize paths and server names
 tokenprof audit --sessions path/to/file   # explicit sessions file for cross-referencing
 tokenprof audit -o                        # write to .tokenprof/reports/audit-<ts>.md
@@ -204,7 +212,9 @@ tokenprof audit -o                        # write to .tokenprof/reports/audit-<t
 
 The `--sessions` flag overrides the default `.tokenprof/sessions.jsonl` path. When session data is available, audit cross-references MCP server usage and oversized file read counts for deeper findings.
 
-The local web dashboard (`tokenprof ui`) includes an **Audit** tab with the same analysis via `GET /api/audit`, honoring `--redact` lock mode.
+`--copy` generates an LLM-ready Markdown prompt from the audit findings and copies it to the clipboard (same platform-native clipboard tools as `optimize --copy`).
+
+The local web dashboard (`tokenprof ui`) includes an **Audit** tab with the same analysis via `GET /api/audit`, a **Copy audit prompt** button, and `--redact` lock mode support.
 
 ### Turns, cache, and compaction
 

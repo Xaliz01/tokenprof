@@ -10,6 +10,7 @@ const {
   runAudit,
   formatAuditTerminal,
   redactAuditResult,
+  buildAuditPrompt,
   auditIgnoreNoise,
   auditInstructionTax,
   auditMcpConfig,
@@ -594,6 +595,97 @@ describe('audit — scoring', () => {
   it('score floors at 0', () => {
     const many = Array.from({ length: 20 }, () => ({ severity: 'high' }));
     assert.equal(computeScore(many), 0);
+  });
+});
+
+describe('audit — prompt builder', () => {
+  let dir;
+  beforeEach(() => { dir = makeTempWorkspace('audit-prompt-'); });
+  afterEach(() => { rmTemp(dir); });
+
+  it('builds a Markdown prompt from audit results', () => {
+    writeDir(dir, 'dist');
+    writeFile(dir, 'dist/x.js', 'x');
+    writeFile(dir, 'package-lock.json', '{}');
+    const result = runAudit(dir);
+    const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('# tokenprof audit'));
+    assert.ok(prompt.includes('Readiness score'));
+    assert.ok(prompt.includes('/100'));
+    assert.ok(prompt.includes('High-priority') || prompt.includes('Medium-priority'));
+    assert.ok(prompt.includes('.cursorignore'));
+    assert.ok(prompt.includes('tokenprof audit'));
+  });
+
+  it('clean repo prompt says no issues', () => {
+    writeFile(dir, 'AGENTS.md', 'Run tests: npm test\nLint: eslint .\nBuild: npm run build');
+    writeFile(dir, '.cursorignore', 'dist/\nbuild/\n');
+    writeFile(dir, '.gitignore', 'node_modules/\n');
+    writeFile(dir, '.cursor/hooks.json', '{"tokenprof": true}');
+    writeFile(dir, 'src/app.js', 'module.exports = {};');
+    const result = runAudit(dir);
+    const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('No issues found'));
+  });
+
+  it('--redact prompt does not leak paths', () => {
+    writeFile(dir, 'src/secret-module.js', generateLines(500));
+    const result = runAudit(dir);
+    const redactor = createRedactor({ repoName: path.basename(dir) });
+    for (const f of result.details.file_sizing.oversized || []) {
+      redactor.redactPath(f.path);
+    }
+    const redacted = redactAuditResult(result, redactor);
+    const prompt = buildAuditPrompt(redacted);
+    assert.ok(!prompt.includes('secret-module'));
+  });
+
+  it('CLI --copy flag is accepted', () => {
+    const { parseArgs } = require('../src/cli');
+    const args = parseArgs(['--copy']);
+    assert.equal(args.copy, true);
+    const { stdout } = runCli(['--help']);
+    assert.ok(stdout.includes('tokenprof audit'));
+    assert.ok(stdout.includes('--copy'));
+  });
+});
+
+describe('audit — /api/audit prompt field', () => {
+  let dir;
+  let server;
+  let port;
+  beforeEach(async () => {
+    dir = makeTempWorkspace('audit-api-prompt-');
+    writeFile(dir, 'src/index.js', 'module.exports = {};');
+    writeDir(dir, 'dist');
+    writeFile(dir, 'dist/x.js', 'x');
+    const { createUiServer } = require('../src/commands/ui');
+    server = createUiServer({ root: dir });
+    await new Promise((resolve, reject) => {
+      server.listen(0, '127.0.0.1', () => {
+        port = server.address().port;
+        resolve();
+      });
+      server.once('error', reject);
+    });
+  });
+  afterEach(async () => {
+    await new Promise((resolve) => { server.close(resolve); });
+    rmTemp(dir);
+  });
+
+  it('GET /api/audit includes prompt field', async () => {
+    const body = await new Promise((resolve, reject) => {
+      http.get(`http://127.0.0.1:${port}/api/audit`, (res) => {
+        assert.equal(res.statusCode, 200);
+        let data = '';
+        res.on('data', (chunk) => { data += chunk; });
+        res.on('end', () => { resolve(JSON.parse(data)); });
+      }).on('error', reject);
+    });
+    assert.ok(typeof body.prompt === 'string');
+    assert.ok(body.prompt.includes('tokenprof audit'));
+    assert.ok(body.prompt.length > 50);
   });
 });
 

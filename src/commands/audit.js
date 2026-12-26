@@ -1,9 +1,10 @@
 'use strict';
 
 const path = require('node:path');
-const { runAudit, formatAuditTerminal, redactAuditResult } = require('../lib/audit');
+const { runAudit, formatAuditTerminal, redactAuditResult, buildAuditPrompt } = require('../lib/audit');
 const { createRedactor } = require('../lib/redact');
 const { resolveOutputTarget, writeCommandOutput } = require('../lib/output');
+const { copyToClipboard } = require('../lib/clipboard');
 
 async function auditCommand(args) {
   const targetDir = args._[0] || args.cwd || '.';
@@ -22,6 +23,18 @@ async function auditCommand(args) {
       for (const s of c.servers) redactor.redactGrep(s);
     }
     result = redactAuditResult(result, redactor);
+  }
+
+  if (args.copy) {
+    const prompt = buildAuditPrompt(result);
+    try {
+      const { tool } = copyToClipboard(prompt);
+      process.stdout.write(`Audit prompt copied to clipboard (${tool}).\n`);
+    } catch (err) {
+      process.stderr.write(`${err.message}\n`);
+      process.stdout.write(prompt + '\n');
+    }
+    return;
   }
 
   const target = resolveOutputTarget(args, {
