@@ -1047,7 +1047,14 @@
     el.viewAudit.classList.toggle('hidden', tab !== 'audit');
     if (tab === 'optimize') loadOptimizePreview();
     if (tab === 'compare') renderCompare();
-    if (tab === 'audit') loadAudit();
+    if (tab === 'audit') {
+      el.mainContent.classList.remove('hidden');
+      el.emptyState.classList.add('hidden');
+      loadAudit();
+    } else if (state.data && (state.data.empty || !state.data.sessions || !state.data.sessions.length)) {
+      el.mainContent.classList.add('hidden');
+      el.emptyState.classList.remove('hidden');
+    }
   }
 
   function renderKpis(overview) {
@@ -1864,8 +1871,14 @@
       : 'Local only · refresh reloads .tokenprof/sessions.jsonl';
 
     if (data.empty || !data.sessions.length) {
-      el.emptyState.classList.remove('hidden');
-      el.mainContent.classList.add('hidden');
+      if (state.tab === 'audit') {
+        el.emptyState.classList.add('hidden');
+        el.mainContent.classList.remove('hidden');
+      } else {
+        el.emptyState.classList.remove('hidden');
+        el.mainContent.classList.add('hidden');
+      }
+      setTab(state.tab);
       return;
     }
 
