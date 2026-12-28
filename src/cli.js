@@ -14,8 +14,10 @@ const { markCommand, checkCommand } = require('./commands/mark');
 const { benchCommand } = require('./commands/bench');
 const { ingestCommand } = require('./commands/ingest');
 const { auditCommand } = require('./commands/audit');
+const { updateCommand } = require('./commands/update');
 const { resolveWorkspaceRoot } = require('./lib/workspace');
 const { maybeRefreshRuntime, refreshRuntimeMessage } = require('./lib/runtime');
+const { warnIfOutdated } = require('./lib/update-check');
 
 const RUNTIME_REFRESH_COMMANDS = new Set([
   'report',
@@ -35,6 +37,7 @@ const USAGE = `tokenprof — local-first token profiler for AI coding agents
 
 Usage:
   tokenprof init [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
+  tokenprof update [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
   tokenprof uninstall [--adapter cursor|claude-code]
   tokenprof ingest [--adapter claude-code|codex]
   tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]
@@ -95,6 +98,7 @@ async function run(argv) {
   if (argv[0] === '-v' || argv[0] === '--version' || argv[0] === 'version') {
     const pkg = require('../package.json');
     process.stdout.write(`${pkg.version}\n`);
+    await warnIfOutdated({ command: 'version', checkNpm: true });
     return;
   }
 
@@ -102,42 +106,66 @@ async function run(argv) {
 
   switch (command) {
     case 'init':
-      return initCommand(parseArgs(rest));
+      return runUserCommand('init', parseArgs(rest), initCommand);
+    case 'update':
+      return updateCommand(parseArgs(rest));
     case 'uninstall':
-      return uninstallCommand(parseArgs(rest));
+      return runUserCommand('uninstall', parseArgs(rest), uninstallCommand);
     case 'hook':
       return hookCommand(rest);
     case 'report':
-      return reportCommand(parseAndRefresh('report', rest));
+      return runUserCommand('report', parseArgs(rest), reportCommand);
     case 'inspect':
-      return inspectCommand(parseAndRefresh('inspect', rest, { positional: ['sessionId'] }));
+      return runUserCommand('inspect', parseArgs(rest, { positional: ['sessionId'] }), inspectCommand);
     case 'compare':
-      return compareCommand(parseAndRefresh('compare', rest, { positional: ['sessionA', 'sessionB'] }));
+      return runUserCommand(
+        'compare',
+        parseArgs(rest, { positional: ['sessionA', 'sessionB'] }),
+        compareCommand
+      );
     case 'mark':
-      return markCommand(parseAndRefresh('mark', rest, { positional: ['sessionId'] }));
+      return runUserCommand('mark', parseArgs(rest, { positional: ['sessionId'] }), markCommand);
     case 'check':
-      return checkCommand(parseAndRefresh('check', rest, { positional: ['sessionId'] }));
+      return runUserCommand('check', parseArgs(rest, { positional: ['sessionId'] }), checkCommand);
     case 'bench':
-      return benchCommand(parseAndRefresh('bench', rest, { positional: ['action', 'sessionId'] }));
+      return runUserCommand(
+        'bench',
+        parseArgs(rest, { positional: ['action', 'sessionId'] }),
+        benchCommand
+      );
     case 'ingest':
-      return ingestCommand(parseAndRefresh('ingest', rest));
+      return runUserCommand('ingest', parseArgs(rest), ingestCommand);
     case 'advise':
-      return adviseCommand(parseAndRefresh('advise', rest));
+      return runUserCommand('advise', parseArgs(rest), adviseCommand);
     case 'optimize':
-      return optimizeCommand(parseAndRefresh('optimize', rest, { positional: ['sessionId'] }));
+      return runUserCommand(
+        'optimize',
+        parseArgs(rest, { positional: ['sessionId'] }),
+        optimizeCommand
+      );
     case 'audit':
-      return auditCommand(parseAndRefresh('audit', rest));
+      return runUserCommand('audit', parseArgs(rest), auditCommand);
     case 'ui':
-      return uiCommand(parseAndRefresh('ui', rest));
+      return runUserCommand('ui', parseArgs(rest), uiCommand);
     default:
       throw new Error(`Unknown command "${command}". Run tokenprof --help.`);
   }
 }
 
-function parseAndRefresh(command, rest, parseOptions) {
-  const args = parseArgs(rest, parseOptions);
+async function runUserCommand(command, args, handler) {
+  await warnForCommand(command, args);
   refreshCopiedRuntime(command, args);
-  return args;
+  return handler(args);
+}
+
+async function warnForCommand(command, args) {
+  let workspaceRoot = null;
+  try {
+    workspaceRoot = workspaceRootForRefresh(command, args);
+  } catch {
+    workspaceRoot = null;
+  }
+  await warnIfOutdated({ command, workspaceRoot });
 }
 
 function workspaceRootForRefresh(command, args) {

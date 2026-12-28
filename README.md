@@ -21,10 +21,10 @@ Agent cost and latency rarely come from “the model alone.” They come from wo
 
 ```bash
 # from any repo you want to profile
-npx tokenprof@latest init
+npx tokenprof init
 ```
 
-`npx tokenprof@latest` fetches the published package. A bare `npx tokenprof` can reuse an older npx cache. tokenprof is not added to the profiled repo's `package.json`.
+tokenprof is not added to the profiled repo's `package.json`.
 
 This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `afterAgentResponse`, `stop`, `preCompact`, `subagentStart`, `subagentStop`) and adds `.tokenprof/` plus `.cursor/hooks.json` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`).
 
@@ -33,8 +33,8 @@ By default, `init` copies tokenprof into `.tokenprof/runtime/` and pins `process
 Optional installs:
 
 ```bash
-npx tokenprof@latest init --global
-npx tokenprof@latest init --command '/usr/bin/node /path/to/tokenprof/bin/tokenprof.js hook'
+npx tokenprof init --global
+npx tokenprof init --command '/usr/bin/node /path/to/tokenprof/bin/tokenprof.js hook'
 ```
 
 Use `--global` only when `tokenprof` and Node **>= 18** are already visible to Cursor.
@@ -43,37 +43,42 @@ Hooks never block the agent and never inject warnings into the conversation.
 
 ## Updates
 
-To upgrade an existing install, run any tokenprof command from the published package:
+Upgrade an existing install with:
 
 ```bash
-npx tokenprof@latest ui
-npx tokenprof@latest report
+npx tokenprof@latest update
 ```
 
-If that process is newer than `.tokenprof/runtime/`, tokenprof replaces the copied runtime automatically. Cursor hooks keep calling the same `.tokenprof/runtime/bin/tokenprof.js` path, so they pick up the new files on the next event. You do not need a separate re-init for a version bump.
+`update` fetches the published package, runs that latest CLI, refreshes `.tokenprof/runtime/`, and rewrites tokenprof hooks as needed. Cursor hooks keep calling the copied runtime, so they pick up the new files on the next event. tokenprof is still not added to the profiled repo's `package.json`.
 
-Do not upgrade by running `init` from the already-copied runtime (`node .tokenprof/runtime/bin/tokenprof.js init`). That process is the installed copy, so it cannot fetch a newer release. Launch the newer package with `npx tokenprof@latest`.
+Do not upgrade by running `update` or `init` from the already-copied runtime (`node .tokenprof/runtime/bin/tokenprof.js update`). That process is the installed copy. Use `npx tokenprof@latest update` so npm resolves the current release.
 
-The dashboard shows the version of the `tokenprof ui` process that is serving it. If a release adds hook events, run `npx tokenprof@latest init` once so those events are written into `.cursor/hooks.json`.
+If a later command is launched from a newer tokenprof than `.tokenprof/runtime/`, tokenprof still refreshes the copied runtime automatically. User-facing commands also print a warning when this CLI is older than the published npm version, or when `.tokenprof/runtime/` is older than the CLI being run. The warning does not fail the command. Cursor hook invocations skip the npm check so they stay fast.
+
+The dashboard shows the version of the `tokenprof ui` process that is serving it.
 
 Run a normal coding session, then:
 
 ```bash
-npx tokenprof@latest report
-npx tokenprof@latest inspect
-npx tokenprof@latest advise
-npx tokenprof@latest optimize --copy
-npx tokenprof@latest audit
-npx tokenprof@latest ui
+npx tokenprof report
+npx tokenprof inspect
+npx tokenprof advise
+npx tokenprof optimize --copy
+npx tokenprof audit
+npx tokenprof ui
 ```
 
 Remove only tokenprof hooks (other hooks stay intact):
 
 ```bash
-npx tokenprof@latest uninstall
+npx tokenprof uninstall
 ```
 
 ## Commands
+
+### `tokenprof update [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]`
+
+Fetches the latest published tokenprof (`npx tokenprof@latest update`), then refreshes `.tokenprof/runtime/` and rewrites tokenprof hooks for the current workspace. Keeps the copied runtime for Cursor hooks. Does not add tokenprof to the profiled repo's `package.json`.
 
 ### `tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]`
 
@@ -178,10 +183,10 @@ Overview shows whether each session is marked pass, fail, or unmarked, and how m
 **Approve, task, and tag sessions from the dashboard.** The session detail toolbar includes Pass / Fail / Clear, a task id field, and a tag input. Passing a session sets `success: true` in the annotation (the same `.tokenprof/annotations.json` used by `tokenprof mark --pass`). The task id is the same field used by `tokenprof mark --task` and `compare --task`. Tags are free-form labels (e.g. `baseline`, `v2`, `experiment-A`) stored alongside the annotation. Status, task, and tags are visible in the session list, Compare selectors, and Advise selectors. The session list includes status, tag, and task filters for quick visual scanning. All mutations use local `POST` API endpoints (`/api/sessions/:id/approve`, `/api/sessions/:id/tags`) and are disabled when `--redact` mode is active (the dashboard shows read-only badges). The CLI `mark` / `check` commands and dashboard approve stay in sync through the shared `annotations.json` file.
 
 ```bash
-npx tokenprof@latest ui
-npx tokenprof@latest ui --port 4173 --no-open
-npx tokenprof@latest ui --redact          # lock redaction on (API never leaks raw paths)
-npx tokenprof@latest ui --file path/to/sessions.jsonl
+npx tokenprof ui
+npx tokenprof ui --port 4173 --no-open
+npx tokenprof ui --redact          # lock redaction on (API never leaks raw paths)
+npx tokenprof ui --file path/to/sessions.jsonl
 ```
 
 - Binds **only** to `127.0.0.1` (never `0.0.0.0`)
@@ -245,7 +250,7 @@ The local web dashboard (`tokenprof ui`) includes an **Audit** tab with the same
 
 ### Turns, cache, and compaction
 
-When Cursor hooks include `generation_id`, `inspect` and the local dashboard group tool calls into real turns and show the `stop` metrics for each turn. `afterAgentResponse` carries the same parent-turn token fields as `stop`, so tokenprof uses it when `stop` is missing and counts the pair once per `generation_id`. Token fields are optional: a payload without usage stays unmeasured instead of being recorded as zero. Subagent tool calls are attached to the parent conversation when Cursor provides `parent_conversation_id`, `parent_agent_id`, `parent_tool_call_id`, `child_conversation_id`, a Task `agentId`, a `transcript_path` under `agent-transcripts/<parent>/subagents/`, or a prior `subagentStart` mapping. Already-recorded child conversations are folded onto the parent at read time, including older sessions whose child hooks had no parent field, when exactly one parent had an open subagent in that time window. Cursor does not currently put token counts on `subagentStop`, and parent `stop` / `afterAgentResponse` totals exclude subagent usage, so measured child turns stay unmeasured. Inspect and compare then attach a separate **estimate**: they read `agent-transcripts/<parent>/subagents/<child>.jsonl` when that file is present (from a recorded `transcript_path`, or from `~/.cursor/projects`), add recorded child tool-output sizes, convert about 4 characters to one token, and replay context across turns. `TOKENPROF_CURSOR_PROJECTS` overrides the project-transcript roots. The estimate omits the system prompt, tool schemas, and cache, and prices input as uncached. It is labeled `est.` and is not mixed into the measured parent total. If Cursor later sends child token counts, those measured counts are used and no transcript estimate is added for that child. Per-subagent waste is still attributed from that child's tool actions: repeated reads, grep volume, exploration before the first write, and shell output size. Those action estimates are not capped to the parent's measured tokens. After upgrading with `npx tokenprof@latest`, the copied runtime refreshes automatically; re-run `npx tokenprof@latest init` when a release adds hook events. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Live Claude `Stop` hooks do not carry token counts, so tokenprof reads `transcript_path` and sums usage by `prompt_id`. Codex rollouts attach the last cumulative token snapshot to the final tool turn. Codex ingest keeps only rollouts whose `cwd` matches the workspace.
+When Cursor hooks include `generation_id`, `inspect` and the local dashboard group tool calls into real turns and show the `stop` metrics for each turn. `afterAgentResponse` carries the same parent-turn token fields as `stop`, so tokenprof uses it when `stop` is missing and counts the pair once per `generation_id`. Token fields are optional: a payload without usage stays unmeasured instead of being recorded as zero. Subagent tool calls are attached to the parent conversation when Cursor provides `parent_conversation_id`, `parent_agent_id`, `parent_tool_call_id`, `child_conversation_id`, a Task `agentId`, a `transcript_path` under `agent-transcripts/<parent>/subagents/`, or a prior `subagentStart` mapping. Already-recorded child conversations are folded onto the parent at read time, including older sessions whose child hooks had no parent field, when exactly one parent had an open subagent in that time window. Cursor does not currently put token counts on `subagentStop`, and parent `stop` / `afterAgentResponse` totals exclude subagent usage, so measured child turns stay unmeasured. Inspect and compare then attach a separate **estimate**: they read `agent-transcripts/<parent>/subagents/<child>.jsonl` when that file is present (from a recorded `transcript_path`, or from `~/.cursor/projects`), add recorded child tool-output sizes, convert about 4 characters to one token, and replay context across turns. `TOKENPROF_CURSOR_PROJECTS` overrides the project-transcript roots. The estimate omits the system prompt, tool schemas, and cache, and prices input as uncached. It is labeled `est.` and is not mixed into the measured parent total. If Cursor later sends child token counts, those measured counts are used and no transcript estimate is added for that child. Per-subagent waste is still attributed from that child's tool actions: repeated reads, grep volume, exploration before the first write, and shell output size. Those action estimates are not capped to the parent's measured tokens. After `npx tokenprof@latest update`, the copied runtime and hooks refresh together. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Live Claude `Stop` hooks do not carry token counts, so tokenprof reads `transcript_path` and sums usage by `prompt_id`. Codex rollouts attach the last cumulative token snapshot to the final tool turn. Codex ingest keeps only rollouts whose `cwd` matches the workspace.
 
 `postToolUse.tool_output` is measured when present. If that field is a JSON string, tokenprof measures the decoded `content` / `stdout` text.
 
@@ -319,8 +324,8 @@ src/
     base.js      # adapter contract
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
-  commands/      # init, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, optimize, ui
-  lib/           # storage, pricing, redact, analyze, format, optimize, optimize-verdict, rule-check, project-conventions, clipboard, hooks, runtime, gitignore, ui-data, ui-loop
+  commands/      # init, update, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, optimize, ui
+  lib/           # storage, pricing, redact, analyze, format, optimize, optimize-verdict, rule-check, project-conventions, clipboard, hooks, runtime, update-check, gitignore, ui-data, ui-loop
   ui/            # self-contained local dashboard HTML (no external assets)
 ```
 
@@ -335,7 +340,7 @@ When `input_tokens >= cache_read_input_tokens` (Cursor stop-hook style), `input_
 - Data stays in `.tokenprof/sessions.jsonl` inside your repo workspace
 - `init` gitignores `.tokenprof/` and `.cursor/hooks.json` because both contain machine-local paths
 - `.claude/settings.json` is left tracked: Claude Code stores project settings there beside tokenprof hooks
-- No network calls (CLI and `tokenprof ui` are fully offline)
+- Session data stays local. User-facing commands may ask the npm registry for the published tokenprof version; Cursor hooks do not. `tokenprof ui` itself stays offline
 - `tokenprof ui` binds to `127.0.0.1` only; `--redact` locks the local API against raw path leakage
 - Hooks are append-only telemetry — they do not block tools or inject messages into the agent
 
