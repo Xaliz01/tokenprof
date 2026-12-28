@@ -1446,6 +1446,7 @@
       '<div class="stat-row">' +
       '<div class="stat"><div class="stat-label">Estimated cost</div><div class="stat-value">' +
       escapeHtml(detail.measured === false ? 'unmeasured' : (detail.estimated_cost_fmt || formatCost(detail.estimated_cost))) + '</div></div>' +
+      subagentEstimateStatHtml(detail) +
       '<div class="stat"><div class="stat-label">Input tokens</div><div class="stat-value" ' +
       (detail.measured === false ? '' : tokenTip(metrics.input_tokens)) + '>' +
       escapeHtml(detail.measured === false ? 'unmeasured' : formatCompactTokens(metrics.input_tokens)) + '</div></div>' +
@@ -1545,7 +1546,14 @@
     return '<div class="panel"><div class="panel-header">Subagents</div><div class="panel-body">' +
       '<div class="session-sub" style="margin-bottom:10px">' + escapeHtml(summary) +
       (sub.unmeasured ? ' · ' + escapeHtml(String(sub.unmeasured)) + ' without token counts from Cursor' : '') +
-      '. Session waste above includes every actor. This table splits the same signals by parent and subagent.</div>' +
+      (sub.cost_estimate && sub.cost_estimate.available
+        ? ' · subagent cost estimate ' + escapeHtml(sub.cost_estimate.estimated_cost_fmt)
+        : '') +
+      '. Session waste above includes every actor. This table splits the same signals by parent and subagent.' +
+      (sub.cost_estimate && sub.cost_estimate.note && (sub.cost_estimate.available || sub.cost_estimate.children_unavailable)
+        ? ' ' + escapeHtml(sub.cost_estimate.note)
+        : '') +
+      '</div>' +
       (rows
         ? '<div style="overflow:auto"><table class="data"><thead><tr><th>Id</th><th>Type</th><th>Tools</th><th>Re-reads</th><th>Grep</th><th>Waste</th><th>Est. impact</th><th>Status</th><th>Task</th></tr></thead><tbody>' +
           rows + '</tbody></table></div>'
@@ -1636,6 +1644,7 @@
 
     function formatSide(v, fmt) {
       if (fmt === 'cost') return escapeHtml(formatCost(v));
+      if (fmt === 'estimate') return escapeHtml('est. ' + formatCost(v));
       if (fmt === 'pct') return escapeHtml(formatPct(v));
       if (fmt === 'tokens') {
         return '<span ' + tokenTip(v) + '>' + escapeHtml(formatCompactTokens(v)) + '</span>';
@@ -1647,7 +1656,7 @@
       var da = Number(av) || 0;
       var db = Number(bv) || 0;
       var delta = fmt === 'cost' ? (db - da) : Math.round((db - da) * 1000) / 1000;
-      var deltaDisplay = fmt === 'cost'
+      var deltaDisplay = fmt === 'cost' || fmt === 'estimate'
         ? ((delta > 0 ? '+' : '') + formatCost(delta))
         : fmt === 'pct'
           ? ((delta > 0 ? '+' : '') + delta.toFixed(1) + '%')
@@ -1684,6 +1693,7 @@
       '<th class="num">Change</th>' +
       '</tr></thead><tbody>' +
       metric('Cost', a.estimated_cost, b.estimated_cost, 'cost', false) +
+      compareEstimateRows(a, b) +
       metric('Input tokens', a.metrics && a.metrics.input_tokens, b.metrics && b.metrics.input_tokens, 'tokens', false) +
       metric('Cache hit', a.metrics && a.metrics.cache_read_share_pct, b.metrics && b.metrics.cache_read_share_pct, 'pct', true) +
       metric('Tool calls', a.total_tool_calls, b.total_tool_calls, 'num', false) +
@@ -1775,7 +1785,59 @@
         (sub.parent_tool_calls || 0) + ' parent tools · ' +
         (sub.subagent_tool_calls || 0) + ' subagent tools';
     }
-    return '<p class="compare-summary">' + escapeHtml(line('A', a)) + '<br>' + escapeHtml(line('B', b)) + '</p>';
+    var note = (a.subagents && a.subagents.cost_estimate && a.subagents.cost_estimate.note) ||
+      (b.subagents && b.subagents.cost_estimate && b.subagents.cost_estimate.note) ||
+      '';
+    var estimateBits = [];
+    if (usedSubagentEstimate(a) || usedSubagentEstimate(b)) {
+      estimateBits.push(
+        'A subagent estimate ' + estimateLabel(a) +
+        ' · B subagent estimate ' + estimateLabel(b)
+      );
+      if (note) estimateBits.push(note);
+    }
+    return '<p class="compare-summary">' + escapeHtml(line('A', a)) + '<br>' + escapeHtml(line('B', b)) +
+      (estimateBits.length ? '<br>' + escapeHtml(estimateBits.join(' ')) : '') +
+      '</p>';
+  }
+
+  function usedSubagentEstimate(detail) {
+    var sub = detail.subagents || {};
+    return (sub.started || 0) > 0 || ((sub.children || []).length > 0) || (sub.subagent_tool_calls || 0) > 0;
+  }
+
+  function estimateLabel(detail) {
+    var estimate = detail.subagents && detail.subagents.cost_estimate;
+    if (estimate && estimate.available) return estimate.estimated_cost_fmt || ('est. ' + formatCost(estimate.estimated_cost));
+    if (estimate && estimate.children_unavailable) return 'unavailable';
+    return '—';
+  }
+
+  function subagentEstimateStatHtml(detail) {
+    if (!usedSubagentEstimate(detail)) return '';
+    var estimate = detail.subagents && detail.subagents.cost_estimate;
+    var value = estimate && estimate.available
+      ? (estimate.estimated_cost_fmt || ('est. ' + formatCost(estimate.estimated_cost)))
+      : 'unavailable';
+    return '<div class="stat"><div class="stat-label">Subagent cost estimate</div><div class="stat-value">' +
+      escapeHtml(value) + '</div></div>';
+  }
+
+  function compareEstimateRows(a, b) {
+    if (!usedSubagentEstimate(a) && !usedSubagentEstimate(b)) return '';
+    function raw(detail) {
+      var estimate = detail.subagents && detail.subagents.cost_estimate;
+      return estimate && estimate.available ? Number(estimate.estimated_cost) || 0 : 0;
+    }
+    function combined(detail) {
+      if (detail.measured === false) return 0;
+      var parent = Number(detail.estimated_cost) || 0;
+      var estimate = detail.subagents && detail.subagents.cost_estimate;
+      if (estimate && estimate.available) return parent + (Number(estimate.estimated_cost) || 0);
+      return parent;
+    }
+    return metric('Subagent cost estimate', raw(a), raw(b), 'estimate', false) +
+      metric('Cost with subagent estimate', combined(a), combined(b), 'estimate', false);
   }
 
   function compareSubagentTables(a, b) {
@@ -1819,8 +1881,13 @@
     var other = costB < costA ? costB : costA;
     var pct = base ? Math.round(((base - other) / base) * 1000) / 10 : null;
     var saved = formatCost(Math.abs(costA - costB));
-    if (pct == null) return cheaper + ' costs less than ' + dearer + ' (' + saved + ').';
-    return cheaper + ' costs ' + pct + '% less than ' + dearer + ' (' + saved + ').';
+    var measured = pct == null
+      ? cheaper + ' costs less than ' + dearer + ' (' + saved + ').'
+      : cheaper + ' costs ' + pct + '% less than ' + dearer + ' (' + saved + ').';
+    if (usedSubagentEstimate(a) || usedSubagentEstimate(b)) {
+      measured += ' That figure is the measured parent cost. Subagent spend is a separate estimate, not billed cost.';
+    }
+    return measured;
   }
 
   function fillAdviseSelect(sessions) {

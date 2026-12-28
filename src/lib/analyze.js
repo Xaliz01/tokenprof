@@ -4,6 +4,7 @@ const { estimateCost, formatCost, cacheReadSharePercent, resolveBillableTokens }
 const path = require('node:path');
 const { toRepoRelativePath, isPathInsideRoot } = require('./workspace');
 const { collapsePairedShellEvents } = require('./shell-events');
+const { attachSubagentCostEstimate, combinedCost } = require('./subagent-estimate');
 const {
   charsToTokens,
   resolveLocalFileChars,
@@ -313,6 +314,12 @@ function analyzeSession(session, options = {}) {
   });
   const subagents = summarizeSubagents(session);
   attachActorWaste(session, subagents, { workspaceRoot });
+  attachSubagentCostEstimate(session, subagents, { workspaceRoot, model: metrics.model });
+  const withEstimate = combinedCost({
+    measured: Boolean(metrics.measured),
+    estimated_cost: metrics.estimated_cost,
+    subagents,
+  });
 
   return {
     session_id: session.session_id,
@@ -326,6 +333,13 @@ function analyzeSession(session, options = {}) {
     measured: Boolean(metrics.measured),
     estimated_cost: metrics.estimated_cost,
     estimated_cost_fmt: metrics.measured ? formatCost(metrics.estimated_cost) : 'unmeasured',
+    cost_with_subagent_estimate: withEstimate,
+    cost_with_subagent_estimate_fmt:
+      withEstimate == null
+        ? 'unmeasured'
+        : subagents.cost_estimate && subagents.cost_estimate.available
+          ? `est. ${formatCost(withEstimate)}`
+          : formatCost(withEstimate),
     subagents,
     total_tool_calls: activity.total_tool_calls,
     total_llm_turns: activity.total_llm_turns,
@@ -1104,6 +1118,9 @@ function summarizeForReport(analysis) {
       subagent_tool_calls: 0,
       children: [],
     },
+    subagent_cost_estimate: (analysis.subagents && analysis.subagents.cost_estimate) || null,
+    cost_with_subagent_estimate: analysis.cost_with_subagent_estimate,
+    cost_with_subagent_estimate_fmt: analysis.cost_with_subagent_estimate_fmt,
   };
 }
 
@@ -1128,6 +1145,35 @@ function compareSessions(a, b) {
     { key: 'subagent_tool_calls', label: 'Subagent tool calls', path: 'subagents.subagent_tool_calls' },
   ];
 
+  const usedSubagents = [a, b].some((analysis) => {
+    const sub = analysis.subagents || {};
+    return (sub.started || 0) > 0 || (sub.children || []).length > 0 || (sub.subagent_tool_calls || 0) > 0;
+  });
+  if (usedSubagents) {
+    fields.push(
+      {
+        key: 'subagent_cost_estimate',
+        label: 'Subagent cost estimate (USD)',
+        path: 'subagents.cost_estimate.estimated_cost',
+        fmt: (v) => formatCost(v),
+        estimate: true,
+      },
+      {
+        key: 'subagent_input_estimate',
+        label: 'Subagent input tokens (estimate)',
+        path: 'subagents.cost_estimate.input_tokens',
+        estimate: true,
+      },
+      {
+        key: 'cost_with_subagent_estimate',
+        label: 'Cost with subagent estimate (USD)',
+        path: 'cost_with_subagent_estimate',
+        fmt: (v) => formatCost(v),
+        estimate: true,
+      }
+    );
+  }
+
   function get(obj, field) {
     if (field.path) {
       return field.path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj) ?? 0;
@@ -1140,15 +1186,17 @@ function compareSessions(a, b) {
     const bv = Number(get(b, field)) || 0;
     const delta = bv - av;
     const pct = av === 0 ? (bv === 0 ? 0 : 100) : Math.round((delta / av) * 1000) / 10;
+    const costLike = field.fmt && (field.key === 'estimated_cost' || field.estimate);
     return {
       metric: field.label,
-      a: field.fmt ? field.fmt(av) : av,
-      b: field.fmt ? field.fmt(bv) : bv,
+      a: formatCompareField(field, a, av),
+      b: formatCompareField(field, b, bv),
       a_raw: av,
       b_raw: bv,
-      delta: field.fmt && field.key === 'estimated_cost' ? formatCost(delta) : delta,
+      delta: costLike ? formatCost(delta) : delta,
       delta_raw: delta,
       pct_change: pct,
+      estimate: Boolean(field.estimate),
     };
   });
 
@@ -1159,8 +1207,33 @@ function compareSessions(a, b) {
     models_b: b.models,
     subagents_a: a.subagents || null,
     subagents_b: b.subagents || null,
+    subagent_cost_estimate_a: (a.subagents && a.subagents.cost_estimate) || null,
+    subagent_cost_estimate_b: (b.subagents && b.subagents.cost_estimate) || null,
+    estimate_note: usedSubagents
+      ? (a.subagents && a.subagents.cost_estimate && a.subagents.cost_estimate.note) ||
+        (b.subagents && b.subagents.cost_estimate && b.subagents.cost_estimate.note) ||
+        null
+      : null,
     rows,
   };
+}
+
+function formatCompareField(field, analysis, value) {
+  if (field.estimate) {
+    if (field.key === 'cost_with_subagent_estimate') {
+      if (!analysis.measured) return 'unmeasured';
+      const estimate = analysis.subagents && analysis.subagents.cost_estimate;
+      if (estimate && estimate.available) return `est. ${formatCost(value)}`;
+      return formatCost(value);
+    }
+    const estimate = analysis.subagents && analysis.subagents.cost_estimate;
+    if (!estimate || !estimate.available) {
+      return estimate && (estimate.children_unavailable || 0) > 0 ? 'unavailable' : '—';
+    }
+    if (field.fmt) return `est. ${field.fmt(value)}`;
+    return value;
+  }
+  return field.fmt ? field.fmt(value) : value;
 }
 
 function adviseFromSessions(analyses) {

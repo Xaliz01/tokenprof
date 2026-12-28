@@ -214,6 +214,7 @@ function formatInspect(analysis, options = {}) {
   lines.push(bullet(`Time: ${formatTs(analysis.started_at)} → ${formatTs(analysis.ended_at)} (${analysis.duration})`));
   lines.push(bullet(`Models: ${(analysis.models || []).join(', ') || '-'}`));
   lines.push(bullet(`Estimated cost: ${analysis.estimated_cost_fmt}`));
+  lines.push(...formatSubagentCostEstimate(analysis, bullet));
   lines.push(bullet(formatTokenSummary(analysis.metrics)));
   lines.push(bullet(`Tool calls: ${analysis.total_tool_calls}`));
   lines.push(bullet(`LLM turns: ${analysis.total_llm_turns || 0} (${analysis.turn_source || 'estimated'})`));
@@ -356,6 +357,7 @@ function formatCompare(comparison, options = {}) {
       comparison.task_id ? `Task: ${comparison.task_id}` : null,
       comparison.require_success ? 'Success gate: both sessions passed' : null,
       ...composition,
+      comparison.estimate_note ? `Estimate: ${comparison.estimate_note}` : null,
       '',
       mdTable(headers, rows),
     ].filter((line) => line != null).join('\n');
@@ -368,6 +370,7 @@ function formatCompare(comparison, options = {}) {
     comparison.task_id ? `Task: ${comparison.task_id}` : null,
     comparison.require_success ? 'Success gate: both sessions passed' : null,
     ...composition,
+    comparison.estimate_note ? `Estimate: ${comparison.estimate_note}` : null,
     '',
     terminalTable(headers, rows, ['left', 'right', 'right', 'right', 'right']),
   ].filter((line) => line != null).join('\n');
@@ -442,6 +445,11 @@ function formatCompareSubagentWaste(side, sessionId, subagents) {
       `  ${shortId(child.id)} ${child.type || 'subagent'}: ${child.tool_calls || 0} tools · ` +
         `${child.repeated_read_files || 0} re-read files · ${(child.waste_signals || []).length} waste · ` +
         `${formatImpactCell(child.impact)}` +
+        (child.cost_estimate && child.cost_estimate.available
+          ? ` · ${child.cost_estimate.estimated_cost_fmt}`
+          : child.cost_estimate && child.cost_estimate.estimated
+            ? ' · estimate unavailable'
+            : '') +
         (child.task ? ` · ${truncate(child.task, 40)}` : '')
     );
   }
@@ -525,10 +533,39 @@ function formatImpactCell(impact) {
 function formatCompareValue(row, side) {
   const raw = side === 'a' ? row.a_raw : row.b_raw;
   const display = side === 'a' ? row.a : row.b;
+  if (row.estimate && (display === 'unavailable' || display === '—' || display === 'unmeasured')) {
+    return String(display);
+  }
   if (isTokenMetricLabel(row.metric)) {
-    return formatCompactTokens(raw);
+    const compact = formatCompactTokens(raw);
+    return row.estimate ? `est. ${compact}` : compact;
   }
   return String(display);
+}
+
+function formatSubagentCostEstimate(analysis, bullet) {
+  const estimate = analysis.subagents && analysis.subagents.cost_estimate;
+  const sub = analysis.subagents || {};
+  if (!estimate || (!(sub.started || 0) && !(sub.children || []).length && !(sub.subagent_tool_calls > 0))) {
+    return [];
+  }
+  const lines = [];
+  if (estimate.available) {
+    lines.push(
+      bullet(
+        `Subagent cost estimate: ${estimate.estimated_cost_fmt} · ${formatCompactTokens(estimate.input_tokens)} in · ${formatCompactTokens(estimate.output_tokens)} out`
+      )
+    );
+    if (analysis.cost_with_subagent_estimate_fmt) {
+      lines.push(bullet(`Cost with subagent estimate: ${analysis.cost_with_subagent_estimate_fmt}`));
+    }
+  } else if ((estimate.children_unavailable || 0) > 0 || (sub.unmeasured || 0) > 0) {
+    lines.push(bullet('Subagent cost estimate: unavailable'));
+  }
+  if (estimate.note && (estimate.available || (estimate.children_unavailable || 0) > 0)) {
+    lines.push(bullet(`Estimate: ${estimate.note}`));
+  }
+  return lines;
 }
 
 function formatCompareDelta(row) {
