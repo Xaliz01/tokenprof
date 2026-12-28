@@ -309,6 +309,10 @@ describe('dashboard subagent cost estimate', () => {
     assert.doesNotMatch(compare, /metric is not defined/);
 
     const estDetail = rendered.openSession('parent-est');
+    assert.match(estDetail, /Session cost/);
+    assert.match(estDetail, /Session tokens/);
+    assert.match(estDetail, /Parent agent/);
+    assert.match(estDetail, /Parent input tokens/);
     assert.match(estDetail, /Subagent cost estimate/);
     assert.match(estDetail, /est\. /);
     assert.match(estDetail, /cost with estimate/);
