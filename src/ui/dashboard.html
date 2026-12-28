@@ -121,6 +121,11 @@
       font-size: 18px;
       letter-spacing: -0.02em;
     }
+    .app-version {
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
     .repo-name {
       color: var(--text-muted);
       font-family: var(--font-mono);
@@ -851,6 +856,7 @@
     <header class="app-header">
       <div class="brand">
         <div class="brand-name">tokenprof</div>
+        <div class="app-version" id="appVersion" title="Running tokenprof version"></div>
         <div class="repo-name" id="repoName">—</div>
       </div>
       <div class="header-actions">
@@ -978,6 +984,7 @@
 
   var el = {
     repoName: document.getElementById('repoName'),
+    appVersion: document.getElementById('appVersion'),
     redactToggle: document.getElementById('redactToggle'),
     themeToggle: document.getElementById('themeToggle'),
     refreshBtn: document.getElementById('refreshBtn'),
@@ -2625,6 +2632,7 @@
     if (!data) return;
 
     el.repoName.textContent = data.repo || '—';
+    el.appVersion.textContent = data.version ? 'v' + data.version : '';
     el.statusLine.textContent = data.redact
       ? 'Redacted view · local only · refresh reloads .tokenprof/sessions.jsonl'
       : 'Local only · refresh reloads .tokenprof/sessions.jsonl';

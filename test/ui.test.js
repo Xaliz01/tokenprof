@@ -193,6 +193,8 @@ describe('tokenprof ui', () => {
     assert.match(res.body, /toLocaleString/);
     assert.match(res.body, /function displaySignalMessage/);
     assert.match(res.body, /displaySignalMessage\(s\.message/);
+    assert.match(res.body, /id="appVersion"/);
+    assert.match(res.body, /Running tokenprof version/);
   });
 
   it('GET /api/data returns sessions, details, and advise', async () => {
@@ -206,6 +208,7 @@ describe('tokenprof ui', () => {
     assert.equal(res.status, 200);
     const data = JSON.parse(res.body);
     assert.equal(data.empty, false);
+    assert.equal(data.version, require('../package.json').version);
     assert.ok(Array.isArray(data.sessions));
     assert.ok(data.sessions.length >= 2);
     assert.ok(data.details['sess-alpha-11111111']);

@@ -18,6 +18,45 @@ function runtimeBinPath(workspaceRoot) {
   return path.join(runtimeDir(workspaceRoot), 'bin', 'tokenprof.js');
 }
 
+function readPackageVersion(root) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function packageVersion(root = packageRoot()) {
+  return readPackageVersion(root);
+}
+
+/**
+ * Compare dotted numeric versions. Returns 1 if a > b, -1 if a < b, 0 if equal
+ * or either value is missing.
+ */
+function compareVersions(a, b) {
+  if (!a || !b) return 0;
+  const pa = String(a)
+    .split('.')
+    .map((part) => parseInt(part, 10) || 0);
+  const pb = String(b)
+    .split('.')
+    .map((part) => parseInt(part, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i += 1) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+function isCopiedRuntimeRoot(workspaceRoot, root = packageRoot()) {
+  return path.resolve(root) === path.resolve(runtimeDir(workspaceRoot));
+}
+
 /**
  * Copy the running tokenprof package into .tokenprof/runtime so hooks keep
  * working after npx cache cleanup or a global uninstall.
@@ -53,10 +92,77 @@ function installRuntime(workspaceRoot, sourceRoot = packageRoot()) {
   return runtimeBinPath(workspaceRoot);
 }
 
+/**
+ * If this workspace already has a copied runtime and the current process is a
+ * newer tokenprof launched from outside that copy, replace the copy.
+ *
+ * The copied runtime never refreshes itself: re-running init or any other
+ * command from `.tokenprof/runtime/` keeps the installed files as they are.
+ * First install still goes through `tokenprof init`.
+ */
+function maybeRefreshRuntime(workspaceRoot, options = {}) {
+  const sourceRoot = path.resolve(options.sourceRoot || packageRoot());
+  const dest = runtimeDir(workspaceRoot);
+  const runningVersion = packageVersion(sourceRoot);
+  const copiedVersion = packageVersion(dest);
+
+  if (!fs.existsSync(runtimeBinPath(workspaceRoot))) {
+    return {
+      refreshed: false,
+      reason: 'no-runtime',
+      runningVersion,
+      copiedVersion,
+    };
+  }
+
+  if (isCopiedRuntimeRoot(workspaceRoot, sourceRoot)) {
+    return {
+      refreshed: false,
+      reason: 'running-from-runtime',
+      runningVersion,
+      copiedVersion,
+    };
+  }
+
+  const missingCopiedVersion = !copiedVersion;
+  const newer = compareVersions(runningVersion, copiedVersion) > 0;
+  if (!missingCopiedVersion && !newer) {
+    return {
+      refreshed: false,
+      reason: 'not-newer',
+      runningVersion,
+      copiedVersion,
+    };
+  }
+
+  installRuntime(workspaceRoot, sourceRoot);
+  return {
+    refreshed: true,
+    reason: missingCopiedVersion ? 'missing-version' : 'newer',
+    from: copiedVersion,
+    to: runningVersion,
+    runningVersion,
+    copiedVersion: runningVersion,
+  };
+}
+
+function refreshRuntimeMessage(result) {
+  if (!result || !result.refreshed) return null;
+  const from = result.from || 'unknown';
+  const to = result.to || result.runningVersion || 'unknown';
+  return `Updated .tokenprof/runtime from ${from} to ${to}`;
+}
+
 module.exports = {
   RUNTIME_ENTRIES,
   packageRoot,
   runtimeDir,
   runtimeBinPath,
+  readPackageVersion,
+  packageVersion,
+  compareVersions,
+  isCopiedRuntimeRoot,
   installRuntime,
+  maybeRefreshRuntime,
+  refreshRuntimeMessage,
 };
