@@ -206,7 +206,7 @@ tokenprof advise — 2 session(s)
 
 2. Hot files repeatedly re-read
    Evidence: "src/widget.ts" was read 6 times across 2 session(s).
-   Try next: Re-read a file only after it changed or when a different region is needed.
+   Try next: Classify each re-read before acting. Re-read a source file only after it changed or when a different region is needed. Ignore lockfiles and generated files; never split them. Use Grep, jq, or offset reads for contracts.
 
 ```
 
@@ -216,10 +216,10 @@ Static repository audit for LLM / AI coding agent readiness. Analyzes any local 
 
 **Audit axes:**
 
-1. **Ignore & exploration noise** — Detects missing `.cursorignore` / `.claudeignore`, unignored build/cache directories (`dist/`, `build/`, `.next/`, …), lockfiles, minified bundles, source maps, snapshots, and large data files. Suggests concrete ignore entries.
+1. **Ignore & exploration noise** — Detects missing `.cursorignore`, unignored build/cache directories (`dist/`, `build/`, `.next/`, …), nested lockfiles, minified bundles, source maps, snapshots, ORM migration metadata, and large data files. Uses gitignore-style matching. Suggests concrete ignore entries for noise, and lists contracts/schemas separately so they are not ignored without confirmation. `.claudeignore` is suggested only when the repository shows Claude Code use.
 2. **Instruction & rule tax** — Parses `.cursor/rules/*.mdc` frontmatter, calculates `alwaysApply` token tax per turn, flags plain `.md` in rules (ignored by Cursor), orphan `.mdc` without scope, oversized `AGENTS.md` / `CLAUDE.md`, duplicate instruction files, and legacy `.cursorrules`.
 3. **MCP schema overhead** — Counts project-scoped MCP servers, estimates baseline schema token tax (~1,500 tokens/server/turn), warns when >3 servers configured. With session data, cross-checks configured servers against actual tool invocations to flag unused servers.
-4. **Source file sizing ("token bombs")** — Flags oversized source files (warning >400 lines, high >800 lines) with estimated single-read token cost. With session data, cross-references against read counts to surface high-impact hotspots.
+4. **File sizing ("token bombs")** — Classifies oversized files (warning >400 lines, high >800 lines) before recommending an action. Lockfiles, build output, snapshots, maps, and ORM metadata should be ignored, never split. Contracts and schemas should be read with Grep, jq, or offsets. Real source files may be split, and each path is named with its own token estimate. With session data, cross-references Read counts and session counts to surface high-impact hotspots.
 5. **File naming & grep ambiguity** — Detects excessive generic filename collisions (`utils.*`, `helpers.*`, `types.*`, `index.*`) that degrade agent grep/glob precision.
 6. **Agent ergonomics & discovery** — Checks for root `AGENTS.md` / `CLAUDE.md` with test/build/lint docs, placeholder test scripts, and tokenprof hooks.
 
@@ -244,7 +244,7 @@ tokenprof audit -o                        # write to .tokenprof/reports/audit-<t
 
 The `--sessions` flag overrides the default `.tokenprof/sessions.jsonl` path. When session data is available, audit cross-references MCP server usage and oversized file read counts for deeper findings.
 
-`--copy` generates an LLM-ready Markdown prompt from the audit findings and copies it to the clipboard (same platform-native clipboard tools as `optimize --copy`).
+`--copy` generates an LLM-ready Markdown prompt from the audit findings and copies it to the clipboard (same platform-native clipboard tools as `optimize --copy`). The prompt starts with guardrails: do not modify lockfiles, generated artifacts, or migration metadata; do not chase the readiness score; confirm before ignoring a contract or splitting a module. Re-running audit is a measurement, not the goal.
 
 The local web dashboard (`tokenprof ui`) includes an **Audit** tab with the same analysis via `GET /api/audit`, a **Copy audit prompt** button, and `--redact` lock mode support. The header shows the running tokenprof version.
 

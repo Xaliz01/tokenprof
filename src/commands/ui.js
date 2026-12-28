@@ -296,6 +296,15 @@ function createUiServer(options = {}) {
             for (const f of payload.details.file_sizing.oversized || []) {
               redactor.redactPath(f.path);
             }
+            for (const entry of payload.suggested_cursorignore || []) {
+              redactor.redactPath(entry);
+            }
+            for (const entry of payload.suggested_contracts || []) {
+              redactor.redactPath(entry);
+            }
+            for (const entry of payload.details.instructions.alwaysApply?.paths || []) {
+              redactor.redactPath(entry);
+            }
             payload = redactAuditResult(payload, redactor);
             payload.redact = true;
           }

@@ -606,7 +606,7 @@ describe('shell hook pairs and prompt attribution', () => {
       assert.ok(reread);
       assert.match(reread.evidence, /highest estimated re-read impact/);
       assert.match(reread.evidence, /2 hot file\(s\) detected/);
-      assert.match(reread.evidence, /Hottest by read count: "src\/small-hot.ts" ×9/);
+      assert.match(reread.evidence, /Hottest by read count: "src\/small-hot.ts"(?: \[source\])? ×9/);
 
       const prompt = buildOptimizePrompt([analysis], { repo: 'demo' });
       assert.match(prompt, /Hottest re-read by count: `src\/small-hot.ts` × \*\*9\*\*/);
@@ -631,5 +631,79 @@ describe('optimize verdict re-read floor', () => {
       }),
       3
     );
+  });
+});
+
+describe('advise classifies re-read files', () => {
+  it('does not treat lockfile or contract re-reads as split targets', () => {
+    const dir = makeTempWorkspace('tokenprof-advise-classify-');
+    try {
+      fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), 'lock\n'.repeat(900));
+      fs.writeFileSync(path.join(dir, 'openapi.json'), '{"ok":true}\n'.repeat(900));
+      fs.writeFileSync(path.join(dir, 'MIGRATION.md'), 'migrate\n'.repeat(432));
+      const events = [];
+      for (const sessionId of ['sess-a', 'sess-b']) {
+        for (let i = 0; i < 3; i++) {
+          events.push({
+            adapter: 'cursor',
+            event: 'postToolUse',
+            type: 'tool',
+            session_id: sessionId,
+            ts: `2026-03-05T10:00:0${i}.000Z`,
+            tool: 'Read',
+            path: 'pnpm-lock.yaml',
+          });
+          events.push({
+            adapter: 'cursor',
+            event: 'postToolUse',
+            type: 'tool',
+            session_id: sessionId,
+            ts: `2026-03-05T10:01:0${i}.000Z`,
+            tool: 'Read',
+            path: 'openapi.json',
+          });
+        }
+        events.push({
+          adapter: 'cursor',
+          event: 'postToolUse',
+          type: 'tool',
+          session_id: sessionId,
+          ts: '2026-03-05T10:02:00.000Z',
+          tool: 'Write',
+          path: 'src/app.ts',
+        });
+        events.push({
+          adapter: 'cursor',
+          event: 'postToolUse',
+          type: 'tool',
+          session_id: sessionId,
+          ts: '2026-03-05T10:02:01.000Z',
+          tool: 'Write',
+          path: 'src/app.ts',
+        });
+      }
+      writeSessions(dir, events);
+      const sessions = groupSessions(readEvents(dir));
+      const analyses = sessions.map((session) => analyzeSession(session, { workspaceRoot: dir }));
+      const advice = adviseFromSessions(analyses);
+      const hot = advice.bottlenecks.find((b) => /re-read/i.test(b.title));
+      assert.ok(hot, 'expected a re-read bottleneck');
+      assert.match(hot.evidence, /pnpm-lock\.yaml|openapi\.json/);
+      assert.match(hot.evidence, /\[lockfile|\[contract/);
+      assert.match(hot.experiment, /never split them/);
+      assert.match(hot.experiment, /confirm before ignoring/);
+      assert.match(hot.experiment, /Do not chase an audit score/);
+      assert.doesNotMatch(hot.experiment, /Split large files into focused modules/);
+      assert.ok(!analyses.some((analysis) =>
+        (analysis.hottest_files || []).some((file) => file.path === 'src/app.ts' && file.read_count >= 2)
+      ));
+
+      const prompt = buildOptimizePrompt(analyses, { repo: 'fixture', advice });
+      assert.match(prompt, /pnpm-lock\.yaml/);
+      assert.match(prompt, /\[lockfile; ignore; never split\]/);
+      assert.match(prompt, /\[contract; Grep\/jq\/offset; confirm before ignore\]/);
+    } finally {
+      rmTemp(dir);
+    }
   });
 });
