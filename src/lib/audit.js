@@ -1416,6 +1416,7 @@ module.exports = {
   loadIgnorePatterns,
   isIgnored,
   classifyAuditPath,
+  IGNORE_KINDS,
   NOISY_DIRS,
   LOCKFILES,
   OVERSIZED_WARNING,

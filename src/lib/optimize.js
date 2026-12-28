@@ -4,6 +4,7 @@ const path = require('node:path');
 const { resolveWorkspaceRoot, toRepoRelativePath } = require('./workspace');
 const { readEvents, groupLinkedSessions, recentSessions, findSession } = require('./storage');
 const { analyzeSession, adviseFromSessions, mergeImpacts, NO_WASTE_TITLE } = require('./analyze');
+const { classifyAuditPath, IGNORE_KINDS } = require('./audit');
 const { createRedactor } = require('./redact');
 const { formatCost } = require('./pricing');
 const {
@@ -261,7 +262,13 @@ function collectOffenders(analyses) {
 
 function formatOffenderLine(o) {
   if (o.kind === 'file') {
-    return `- **Re-read file** \`${o.path}\` — ${o.reads} reads across ${o.sessions} session(s)${formatImpactSuffix(o.impact)}`;
+    const fileKind = classifyAuditPath(o.path);
+    let action = 're-read after change';
+    if (IGNORE_KINDS.has(fileKind)) action = 'ignore; never split';
+    else if (fileKind === 'contract') action = 'Grep/jq/offset; confirm before ignore';
+    else if (fileKind === 'docs') action = 'prefer offset reads';
+    else if (fileKind === 'source') action = 'split only after confirmation';
+    return `- **Re-read file** \`${o.path}\` — ${o.reads} reads across ${o.sessions} session(s)${formatImpactSuffix(o.impact)} [${fileKind}; ${action}]`;
   }
   if (o.kind === 'shell') {
     const kb =

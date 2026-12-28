@@ -941,4 +941,45 @@ describe('audit — safer brief', () => {
     assert.equal(classifyAuditPath('migrations/meta/0000_snapshot.json'), 'orm-meta');
     assert.equal(classifyAuditPath('src/app.js'), 'source');
   });
+
+  it('reproduces a Gemini-like brief without unsafe split advice', () => {
+    writeFile(dir, 'pnpm-lock.yaml', generateLines(900));
+    writeFile(dir, 'openapi.json', 'x'.repeat(60 * 1024) + '\n' + generateLines(900));
+    writeFile(dir, 'src/modules/org/organization-page.schema.json', generateLines(900) + '\n' + 'x'.repeat(60 * 1024));
+    writeFile(dir, 'src/modules/org/migrations/meta/0000_snapshot.json', generateLines(834));
+    writeFile(dir, 'tests/ui.snap', 'exports[`page`] = `ok`;\n');
+    writeFile(dir, '.cursor/rules/always.mdc', '---\nalwaysApply: true\n---\n' + 'R'.repeat(11670));
+    writeFile(dir, 'MIGRATION.md', generateLines(432));
+    writeFile(dir, 'src/a.ts', generateLines(520));
+    writeFile(dir, 'src/b.ts', generateLines(610));
+    writeFile(dir, 'package.json', JSON.stringify({ scripts: { test: 'node --test', lint: 'eslint .' } }));
+    const events = [];
+    for (let i = 0; i < 10; i++) {
+      events.push({ tool: 'Read', type: 'tool', path: 'MIGRATION.md', session_id: 's1' });
+    }
+    events.push({ tool: 'Write', type: 'tool', path: 'MIGRATION.md', session_id: 's1' });
+    events.push({ tool: 'Edit', type: 'tool', path: 'MIGRATION.md', session_id: 's1' });
+    writeFile(dir, '.tokenprof/sessions.jsonl', events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+
+    const result = runAudit(dir);
+    const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('## Guardrails'));
+    assert.ok(prompt.includes('.cursor/rules/always.mdc'));
+    assert.ok(prompt.includes('tests/ui.snap'));
+    assert.ok(prompt.includes('src/a.ts'));
+    assert.ok(prompt.includes('src/b.ts'));
+    assert.ok(prompt.includes('MIGRATION.md'));
+    assert.ok(/10 Read\(s\) across 1 session/.test(prompt));
+    assert.ok(/~\d+ tokens/.test(prompt));
+    assert.ok(!prompt.includes('Each full read consumes'));
+    assert.ok(prompt.includes('pnpm-lock.yaml'));
+    assert.ok(prompt.includes('openapi.json'));
+    assert.ok(prompt.includes('organization-page.schema.json'));
+    assert.ok(prompt.includes('0000_snapshot.json'));
+    assert.ok(!/Split only these source files if needed:[^\n]*(pnpm-lock|openapi|schema\.json|0000_snapshot)/.test(prompt));
+    assert.ok(!result.suggested_cursorignore.includes('openapi.json'));
+    assert.ok(result.suggested_contracts.includes('openapi.json'));
+    assert.ok(/Check existing Cursor rules before adding AGENTS.md/.test(prompt));
+    assert.ok(!prompt.includes('.claudeignore'));
+  });
 });

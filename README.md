@@ -206,7 +206,7 @@ tokenprof advise — 2 session(s)
 
 2. Hot files repeatedly re-read
    Evidence: "src/widget.ts" was read 6 times across 2 session(s).
-   Try next: Re-read a file only after it changed or when a different region is needed.
+   Try next: Classify each re-read before acting. Re-read a source file only after it changed or when a different region is needed. Ignore lockfiles and generated files; never split them. Use Grep, jq, or offset reads for contracts.
 
 ```
 

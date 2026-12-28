@@ -20,6 +20,7 @@ const {
   formatImpactSuffix,
   impactSortKey,
 } = require('./waste-impact');
+const { classifyAuditPath, IGNORE_KINDS } = require('./audit');
 
 /** Read/Grep calls before the first Write become waste only above this floor. */
 const EXPLORATION_WASTE_MIN_CALLS = 12;
@@ -1240,6 +1241,33 @@ function formatCompareField(field, analysis, value) {
   return field.fmt ? field.fmt(value) : value;
 }
 
+function formatHotFile(file) {
+  const kind = file.kind || classifyAuditPath(file.path);
+  const tokens = file.file_tokens ? `, ~${file.file_tokens} tokens` : '';
+  return `"${file.path}" [${kind}${tokens}]`;
+}
+
+function experimentForHotFiles(hotFiles) {
+  const kinds = new Set((hotFiles || []).map((file) => file.kind || classifyAuditPath(file.path)));
+  const parts = ['Classify each re-read first. Count Read only.'];
+  if ([...kinds].some((kind) => IGNORE_KINDS.has(kind))) {
+    parts.push('Ignore lockfiles, generated files, and migration metadata; never split them.');
+  }
+  if (kinds.has('contract')) {
+    parts.push('For contracts, use Grep/jq or offset reads; confirm before ignoring.');
+  }
+  if (kinds.has('docs')) {
+    parts.push('For long docs, prefer offset reads.');
+  }
+  if (kinds.has('source')) {
+    parts.push('Re-read source only after it changed. Split only named source files after confirmation.');
+  } else {
+    parts.push('Re-read a file only after it changed or when a different region is needed.');
+  }
+  parts.push('Do not chase an audit score.');
+  return parts.join(' ');
+}
+
 function adviseFromSessions(analyses) {
   if (!analyses.length) {
     return { bottlenecks: [], message: 'No sessions found. Run an agent session with tokenprof hooks installed.' };
@@ -1328,9 +1356,12 @@ function adviseFromSessions(analyses) {
           reads: 0,
           impact: null,
           session_ids: [],
+          file_tokens: f.file_tokens || null,
+          kind: classifyAuditPath(f.path),
         };
         cur.sessions += 1;
         cur.reads += f.read_count;
+        if (f.file_tokens) cur.file_tokens = Math.max(cur.file_tokens || 0, f.file_tokens);
         if (sessionId && !cur.session_ids.includes(sessionId)) {
           cur.session_ids.push(sessionId);
         }
@@ -1394,15 +1425,14 @@ function adviseFromSessions(analyses) {
     const byCount = [...hotFiles].sort((a, b) => b.reads - a.reads || b.sessions - a.sessions)[0];
     const countNote =
       byCount && byCount.path !== top.path
-        ? ` Hottest by read count: "${byCount.path}" ×${byCount.reads}.`
+        ? ` Hottest by read count: "${byCount.path}" [${byCount.kind || classifyAuditPath(byCount.path)}] ×${byCount.reads}.`
         : '';
     candidates.push({
       score: 40 + top.reads,
       impact: combinedImpact || top.impact,
       title: 'Hot files repeatedly re-read',
-      evidence: `"${top.path}" was read ${top.reads} times across ${top.sessions} session(s) and has the highest estimated re-read impact. ${hotFiles.length} hot file(s) detected${formatImpactSuffix(combinedImpact || top.impact)}.${countNote}`,
-      experiment:
-        'Re-read a file only after it changed or when a different region is needed. Slice with offset/limit only for large files; do not force tight slices around every symbol.',
+      evidence: `${formatHotFile(top)} was read ${top.reads} times across ${top.sessions} session(s) and has the highest estimated re-read impact. ${hotFiles.length} hot file(s) detected${formatImpactSuffix(combinedImpact || top.impact)}.${countNote}`,
+      experiment: experimentForHotFiles(hotFiles),
       session_ids: sessionIdsOrAll(top.session_ids || []),
     });
   }
