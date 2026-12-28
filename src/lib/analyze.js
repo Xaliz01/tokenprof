@@ -1149,6 +1149,10 @@ function compareSessions(a, b) {
     const sub = analysis.subagents || {};
     return (sub.started || 0) > 0 || (sub.children || []).length > 0 || (sub.subagent_tool_calls || 0) > 0;
   });
+  const labeledEstimate = [a, b].some((analysis) => {
+    const estimate = analysis.subagents && analysis.subagents.cost_estimate;
+    return Boolean(estimate && (estimate.available || (estimate.children_unavailable || 0) > 0));
+  });
   if (usedSubagents) {
     fields.push(
       {
@@ -1209,7 +1213,7 @@ function compareSessions(a, b) {
     subagents_b: b.subagents || null,
     subagent_cost_estimate_a: (a.subagents && a.subagents.cost_estimate) || null,
     subagent_cost_estimate_b: (b.subagents && b.subagents.cost_estimate) || null,
-    estimate_note: usedSubagents
+    estimate_note: labeledEstimate
       ? (a.subagents && a.subagents.cost_estimate && a.subagents.cost_estimate.note) ||
         (b.subagents && b.subagents.cost_estimate && b.subagents.cost_estimate.note) ||
         null

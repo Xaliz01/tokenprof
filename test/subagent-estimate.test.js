@@ -260,4 +260,98 @@ describe('subagent cost estimate', () => {
     assert.equal(analysis.subagents.children[0].cost_estimate.transcript_found, false);
     assert.match(analysis.subagents.cost_estimate.estimated_cost_fmt, /^est\. /);
   });
+
+  it('does not replay Write input as tool output', () => {
+    const written = 'X'.repeat(4000);
+    writeTranscript(parentTranscript(), [userMessage('parent')]);
+    writeTranscript(childTranscript(), [
+      userMessage('write it'),
+      {
+        role: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'Write', input: { path: 'src/a.ts', contents: written } }] },
+      },
+      assistantText('done'),
+    ]);
+    const events = sessionEvents();
+    const childRead = events.find((event) => event.source_conversation_id === 'child-est');
+    childRead.tool = 'Write';
+    childRead.path = 'src/a.ts';
+    childRead.content_chars = written.length;
+    writeSessions(dir, events);
+
+    const analysis = analyzeSession(findSession(loadSessions(dir), 'parent-est'), { workspaceRoot: dir });
+    const writeChars = JSON.stringify({ name: 'Write', input: { path: 'src/a.ts', contents: written } }).length;
+    const expectedInput =
+      charsToTokens('write it'.length) + charsToTokens('write it'.length + writeChars);
+    assert.equal(analysis.subagents.cost_estimate.input_tokens, expectedInput);
+  });
+
+  it('counts collapsed shell output once', () => {
+    writeTranscript(parentTranscript(), [userMessage('parent')]);
+    writeSessions(dir, [
+      {
+        session_id: 'parent-est',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Read',
+        path: 'README.md',
+        transcript_path: parentTranscript(),
+        ts: '2026-03-01T10:00:00.000Z',
+        model: 'claude-sonnet-4',
+      },
+      {
+        session_id: 'parent-est',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'sub-est',
+        subagent_type: 'explore',
+        ts: '2026-03-01T10:00:01.000Z',
+      },
+      {
+        session_id: 'parent-est',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'Shell',
+        command: 'npm test',
+        content_chars: 500,
+        source_conversation_id: 'child-est',
+        ts: '2026-03-01T10:00:02.000Z',
+      },
+      {
+        session_id: 'parent-est',
+        type: 'shell',
+        event: 'afterShellExecution',
+        tool: 'Shell',
+        command: 'npm test',
+        stdout_chars: 500,
+        source_conversation_id: 'child-est',
+        ts: '2026-03-01T10:00:02.100Z',
+      },
+      {
+        session_id: 'parent-est',
+        type: 'subagent_stop',
+        event: 'subagentStop',
+        subagent_id: 'sub-est',
+        child_conversation_id: 'child-est',
+        ts: '2026-03-01T10:00:03.000Z',
+      },
+      {
+        session_id: 'parent-est',
+        type: 'stop',
+        event: 'stop',
+        model: 'claude-sonnet-4',
+        metrics: {
+          input_tokens: 1000,
+          output_tokens: 50,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+        ts: '2026-03-01T10:00:04.000Z',
+      },
+    ]);
+
+    const analysis = analyzeSession(findSession(loadSessions(dir), 'parent-est'), { workspaceRoot: dir });
+    assert.equal(analysis.subagents.cost_estimate.method, 'tool-events');
+    assert.equal(analysis.subagents.cost_estimate.input_tokens, charsToTokens(500));
+  });
 });

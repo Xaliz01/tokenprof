@@ -149,13 +149,45 @@ function readTranscriptMessages(filePath) {
   return rows;
 }
 
+function toolName(event) {
+  return String((event && (event.tool || event.tool_name)) || '').toLowerCase();
+}
+
+function isWriteLikeTool(event) {
+  const tool = toolName(event);
+  return (
+    tool === 'write' ||
+    tool === 'edit' ||
+    tool === 'delete' ||
+    tool.includes('strreplace') ||
+    tool.includes('str_replace') ||
+    tool.includes('applypatch') ||
+    tool.includes('apply_patch') ||
+    tool.includes('editnotebook')
+  );
+}
+
+function isShellLikeTool(event) {
+  if (!event) return false;
+  if (event.type === 'shell' || event.event === 'afterShellExecution') return true;
+  const tool = toolName(event);
+  return tool.includes('shell') || tool.includes('bash') || tool === 'terminal' || tool === 'run_terminal_cmd';
+}
+
 function toolPayloadChars(event) {
   if (!event) return 0;
-  return (
-    (Number(event.content_chars) || 0) +
-    (Number(event.stdout_chars) || Number(event.stdout_size) || 0) +
-    (Number(event.stderr_chars) || Number(event.stderr_size) || 0)
-  );
+  const stdout = Number(event.stdout_chars) || Number(event.stdout_size) || 0;
+  const stderr = Number(event.stderr_chars) || Number(event.stderr_size) || 0;
+  // Collapsed shell events can keep both content_chars and stdout_chars for the
+  // same output. Prefer the shell sizes when they are present.
+  if (isShellLikeTool(event)) {
+    if (stdout || stderr) return stdout + stderr;
+    return Number(event.content_chars) || 0;
+  }
+  // Write/Edit content_chars is the assistant input already counted in the
+  // transcript tool_use. Adding it again would replay the written file twice.
+  if (isWriteLikeTool(event)) return stdout + stderr;
+  return (Number(event.content_chars) || 0) + stdout + stderr;
 }
 
 function isChildToolEvent(event) {
