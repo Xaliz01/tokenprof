@@ -6,7 +6,7 @@ const { installHooks, buildHookCommand } = require('../lib/hooks');
 const { installClaudeHooks } = require('../lib/claude-hooks');
 const { ensureGitignore } = require('../lib/gitignore');
 const { ensureTokenprofDir } = require('../lib/storage');
-const { installRuntime, packageRoot } = require('../lib/runtime');
+const { installRuntime, packageRoot, packageVersion } = require('../lib/runtime');
 
 async function initCommand(args) {
   if (args.global && args.local) {
@@ -25,6 +25,7 @@ async function initCommand(args) {
     process.stdout.write(
       [
         `Installed passive tokenprof hooks into ${result.file}`,
+        `  version: ${packageVersion()}`,
         `  command: ${result.command} <event> --adapter claude-code --root <dir>`,
         resolved.runtime ? `  runtime: ${resolved.runtime}` : null,
         `  events:  ${result.events.join(', ')}`,
@@ -53,6 +54,7 @@ async function initCommand(args) {
   process.stdout.write(
     [
       `Installed passive tokenprof hooks into ${result.file}`,
+      `  version: ${packageVersion()}`,
       `  command: ${result.command} <event> --root <dir>`,
       resolved.runtime ? `  runtime: ${resolved.runtime}` : null,
       `  root:    ${result.root}`,

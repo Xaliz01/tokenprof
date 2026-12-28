@@ -49,6 +49,12 @@ describe('init / uninstall', () => {
       assert.ok(cmd.includes(runtimeBin) || cmd.includes(`'${runtimeBin}'`));
     }
     assert.match(result.stdout, /runtime:/);
+    assert.match(result.stdout, /version:/);
+    const runtimePkg = JSON.parse(
+      fs.readFileSync(path.join(runtimeDir(dir), 'package.json'), 'utf8')
+    );
+    assert.equal(runtimePkg.version, require('../package.json').version);
+    assert.equal(fs.existsSync(path.join(dir, 'package.json')), false);
   });
 
   it('copies a runnable runtime that can ingest a hook payload', () => {

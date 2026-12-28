@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('node:path');
 const { initCommand } = require('./commands/init');
 const { uninstallCommand } = require('./commands/uninstall');
 const { hookCommand } = require('./commands/hook');
@@ -13,6 +14,22 @@ const { markCommand, checkCommand } = require('./commands/mark');
 const { benchCommand } = require('./commands/bench');
 const { ingestCommand } = require('./commands/ingest');
 const { auditCommand } = require('./commands/audit');
+const { resolveWorkspaceRoot } = require('./lib/workspace');
+const { maybeRefreshRuntime, refreshRuntimeMessage } = require('./lib/runtime');
+
+const RUNTIME_REFRESH_COMMANDS = new Set([
+  'report',
+  'inspect',
+  'compare',
+  'mark',
+  'check',
+  'bench',
+  'ingest',
+  'advise',
+  'optimize',
+  'audit',
+  'ui',
+]);
 
 const USAGE = `tokenprof — local-first token profiler for AI coding agents
 
@@ -91,32 +108,54 @@ async function run(argv) {
     case 'hook':
       return hookCommand(rest);
     case 'report':
-      return reportCommand(parseArgs(rest));
+      return reportCommand(parseAndRefresh('report', rest));
     case 'inspect':
-      return inspectCommand(parseArgs(rest, { positional: ['sessionId'] }));
-    case 'compare': {
-      const args = parseArgs(rest, { positional: ['sessionA', 'sessionB'] });
-      return compareCommand(args);
-    }
+      return inspectCommand(parseAndRefresh('inspect', rest, { positional: ['sessionId'] }));
+    case 'compare':
+      return compareCommand(parseAndRefresh('compare', rest, { positional: ['sessionA', 'sessionB'] }));
     case 'mark':
-      return markCommand(parseArgs(rest, { positional: ['sessionId'] }));
+      return markCommand(parseAndRefresh('mark', rest, { positional: ['sessionId'] }));
     case 'check':
-      return checkCommand(parseArgs(rest, { positional: ['sessionId'] }));
+      return checkCommand(parseAndRefresh('check', rest, { positional: ['sessionId'] }));
     case 'bench':
-      return benchCommand(parseArgs(rest, { positional: ['action', 'sessionId'] }));
+      return benchCommand(parseAndRefresh('bench', rest, { positional: ['action', 'sessionId'] }));
     case 'ingest':
-      return ingestCommand(parseArgs(rest));
+      return ingestCommand(parseAndRefresh('ingest', rest));
     case 'advise':
-      return adviseCommand(parseArgs(rest));
+      return adviseCommand(parseAndRefresh('advise', rest));
     case 'optimize':
-      return optimizeCommand(parseArgs(rest, { positional: ['sessionId'] }));
+      return optimizeCommand(parseAndRefresh('optimize', rest, { positional: ['sessionId'] }));
     case 'audit':
-      return auditCommand(parseArgs(rest));
+      return auditCommand(parseAndRefresh('audit', rest));
     case 'ui':
-      return uiCommand(parseArgs(rest));
+      return uiCommand(parseAndRefresh('ui', rest));
     default:
       throw new Error(`Unknown command "${command}". Run tokenprof --help.`);
   }
+}
+
+function parseAndRefresh(command, rest, parseOptions) {
+  const args = parseArgs(rest, parseOptions);
+  refreshCopiedRuntime(command, args);
+  return args;
+}
+
+function workspaceRootForRefresh(command, args) {
+  if (command === 'audit') {
+    return path.resolve(args._[0] || args.cwd || process.cwd());
+  }
+  return resolveWorkspaceRoot({
+    cwd: args.cwd,
+    root: args.root,
+  });
+}
+
+function refreshCopiedRuntime(command, args) {
+  if (!RUNTIME_REFRESH_COMMANDS.has(command)) return;
+  const workspaceRoot = workspaceRootForRefresh(command, args);
+  const result = maybeRefreshRuntime(workspaceRoot);
+  const message = refreshRuntimeMessage(result);
+  if (message) process.stderr.write(`${message}\n`);
 }
 
 /**

@@ -7,6 +7,7 @@ const { readEvents, groupLinkedSessions, recentSessions } = require('./storage')
 const { analyzeSession, summarizeForReport, adviseFromSessions } = require('./analyze');
 const { createRedactor } = require('./redact');
 const { sessionOutcome } = require('./annotations');
+const { packageVersion } = require('./runtime');
 
 /**
  * Resolve which JSONL file to read.
@@ -155,6 +156,7 @@ function buildUiData(options = {}) {
 
   return {
     repo: wantRedact ? 'repo' : repoName,
+    version: packageVersion(),
     workspace_root: wantRedact ? null : workspaceRoot,
     sessions_file: wantRedact ? null : sessionsFile,
     redact: wantRedact,
