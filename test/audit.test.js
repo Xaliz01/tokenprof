@@ -20,6 +20,8 @@ const {
   computeScore,
   charsToTokens,
   loadSessionEvents,
+  isIgnored,
+  classifyAuditPath,
 } = require('../src/lib/audit');
 const { createRedactor } = require('../src/lib/redact');
 
@@ -96,11 +98,21 @@ describe('audit — ignore noise', () => {
     assert.ok(result.findings.some((f) => f.title.includes('Large data')));
   });
 
-  it('notes missing .claudeignore', () => {
+  it('does not recommend .claudeignore without Claude Code use', () => {
     writeDir(dir, 'dist');
     writeFile(dir, 'dist/out.js', 'x');
     const result = auditIgnoreNoise(dir);
-    assert.ok(result.findings.some((f) => f.title.includes('.claudeignore')));
+    assert.ok(!result.findings.some((f) => f.title.includes('.claudeignore')));
+  });
+
+  it('notes missing .claudeignore when Claude Code is in use', () => {
+    writeDir(dir, 'dist');
+    writeFile(dir, 'dist/out.js', 'x');
+    writeFile(dir, 'CLAUDE.md', 'Run tests with npm test');
+    const result = auditIgnoreNoise(dir);
+    const finding = result.findings.find((f) => f.title.includes('.claudeignore'));
+    assert.ok(finding);
+    assert.ok(finding.suggestion.includes('sync'));
   });
 
   it('clean repo produces no findings', () => {
@@ -223,7 +235,9 @@ describe('audit — file sizing', () => {
   it('flags files over 400 lines as medium', () => {
     writeFile(dir, 'medium.js', generateLines(500));
     const result = auditFileSizing(dir, null);
-    assert.ok(result.findings.some((f) => f.severity === 'medium'));
+    const finding = result.findings.find((f) => f.severity === 'medium');
+    assert.ok(finding);
+    assert.ok(finding.message.includes('medium.js'));
   });
 
   it('cross-references oversized files with session reads', () => {
@@ -640,6 +654,24 @@ describe('audit — prompt builder', () => {
     assert.ok(!prompt.includes('secret-module'));
   });
 
+  it('--redact prompt does not leak contract or alwaysApply paths', () => {
+    writeFile(dir, 'secret.schema.json', 'x'.repeat(60 * 1024));
+    writeFile(dir, '.cursor/rules/secret-rule.mdc',
+      '---\nalwaysApply: true\n---\n' + 'x'.repeat(10000));
+    const result = runAudit(dir);
+    const redactor = createRedactor({ repoName: path.basename(dir) });
+    for (const f of result.details.file_sizing.oversized || []) {
+      redactor.redactPath(f.path);
+    }
+    for (const entry of result.suggested_contracts || []) redactor.redactPath(entry);
+    for (const entry of result.details.instructions.alwaysApply?.paths || []) {
+      redactor.redactPath(entry);
+    }
+    const prompt = buildAuditPrompt(redactAuditResult(result, redactor));
+    assert.ok(!prompt.includes('secret.schema'));
+    assert.ok(!prompt.includes('secret-rule'));
+  });
+
   it('CLI --copy flag is accepted', () => {
     const { parseArgs } = require('../src/cli');
     const args = parseArgs(['--copy']);
@@ -712,5 +744,201 @@ describe('audit — utility', () => {
     } finally {
       rmTemp(dir);
     }
+  });
+});
+
+describe('audit — safer brief', () => {
+  let dir;
+  beforeEach(() => { dir = makeTempWorkspace('audit-safe-'); });
+  afterEach(() => { rmTemp(dir); });
+
+  it('matches gitignore globs such as *.snap', () => {
+    assert.equal(isIgnored('fixtures/ui.snap', ['*.snap']), true);
+    assert.equal(isIgnored('src/app.js', ['*.snap']), false);
+    writeFile(dir, '.gitignore', '*.snap\n');
+    writeFile(dir, 'ui.snap', 'snapshot');
+    const result = auditIgnoreNoise(dir);
+    assert.ok(!result.findings.some((f) => f.title.includes('snapshot')));
+  });
+
+  it('detects nested lockfiles and never recommends splitting them', () => {
+    writeFile(dir, 'packages/app/pnpm-lock.yaml', generateLines(900));
+    const ignore = auditIgnoreNoise(dir);
+    assert.ok(ignore.findings.some((f) => f.title.includes('lockfile')));
+    assert.ok(ignore.suggestedIgnores.includes('packages/app/pnpm-lock.yaml'));
+    const sizing = auditFileSizing(dir, null);
+    const splitFinding = sizing.findings.find((f) => f.title.includes('Token bomb'));
+    assert.equal(splitFinding, undefined);
+    const ignoreFinding = sizing.findings.find((f) => f.title.includes('generated or lock'));
+    assert.ok(ignoreFinding);
+    assert.ok(ignoreFinding.message.includes('packages/app/pnpm-lock.yaml'));
+    assert.ok(!/split large files/i.test(ignoreFinding.suggestion));
+  });
+
+  it('classifies contracts for filtered access and keeps them out of suggested ignore', () => {
+    writeFile(dir, 'openapi.json', 'x'.repeat(60 * 1024));
+    writeFile(dir, 'api.schema.json', generateLines(900) + '\n' + 'x'.repeat(60 * 1024));
+    const result = runAudit(dir);
+    assert.ok(result.findings.some((f) => f.title.includes('contract') || f.title.includes('schema')));
+    assert.ok(!result.suggested_cursorignore.includes('openapi.json'));
+    assert.ok(!result.suggested_cursorignore.includes('api.schema.json'));
+    assert.ok(result.suggested_contracts.includes('openapi.json'));
+    const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('openapi.json'));
+    assert.ok(/Grep|jq|offset/i.test(prompt));
+    assert.ok(/human confirms/i.test(prompt));
+    assert.ok(!/Split large files into focused modules/.test(prompt));
+  });
+
+  it('sends ORM metadata to ignore advice, never split', () => {
+    writeFile(dir, 'drizzle/migrations/meta/0000_snapshot.json', generateLines(900));
+    const result = runAudit(dir);
+    assert.ok(result.findings.some((f) => /ORM|migration metadata/i.test(f.title + f.message)));
+    assert.ok(result.suggested_cursorignore.some((e) => e.includes('meta')));
+    const prompt = buildAuditPrompt(result);
+    assert.ok(!/Split only these source files if needed: drizzle\/migrations\/meta/.test(prompt));
+    assert.ok(/never split/i.test(prompt) || /Never split/.test(prompt));
+  });
+
+  it('names source files and prints per-file token estimates', () => {
+    writeFile(dir, 'src/big.js', generateLines(900));
+    writeFile(dir, 'src/medium.js', generateLines(500));
+    const result = runAudit(dir);
+    const high = result.findings.find((f) => f.title.includes('800'));
+    const warn = result.findings.find((f) => f.title.includes('400'));
+    assert.ok(high.message.includes('src/big.js'));
+    assert.ok(/~\d+ tokens/.test(high.message));
+    assert.ok(!/Each full read consumes/.test(high.message));
+    assert.ok(warn.message.includes('src/medium.js'));
+    const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('src/big.js'));
+    assert.ok(prompt.includes('src/medium.js'));
+    assert.ok(!prompt.includes('Each full read consumes'));
+  });
+
+  it('prints alwaysApply rule paths', () => {
+    writeFile(dir, '.cursor/rules/big.mdc',
+      '---\nalwaysApply: true\n---\n' + 'x'.repeat(10000));
+    const result = auditInstructionTax(dir);
+    const finding = result.findings.find((f) => f.title.includes('alwaysApply'));
+    assert.ok(finding.message.includes('.cursor/rules/big.mdc'));
+  });
+
+  it('prints .snap paths', () => {
+    writeFile(dir, 'tests/ui.snap', 'exports[`a`] = `1`;\n');
+    const result = auditIgnoreNoise(dir);
+    const finding = result.findings.find((f) => f.title.includes('snapshot'));
+    assert.ok(finding.message.includes('tests/ui.snap'));
+  });
+
+  it('counts hotspot Reads only and prints sessions and tokens', () => {
+    writeFile(dir, 'hot.js', generateLines(900));
+    const events = [
+      { tool: 'Write', type: 'tool', path: 'hot.js', session_id: 's1' },
+      { tool: 'Edit', type: 'tool', path: 'hot.js', session_id: 's1' },
+      { tool: 'StrReplace', type: 'tool', path: 'hot.js', session_id: 's2' },
+      { tool: 'Read', type: 'tool', path: 'hot.js', session_id: 's1' },
+      { tool: 'Read', type: 'tool', path: 'hot.js', session_id: 's2' },
+    ];
+    const result = auditFileSizing(dir, events);
+    const finding = result.findings.find((f) => f.title.includes('hotspot'));
+    assert.ok(finding);
+    assert.ok(finding.message.includes('2 Read'));
+    assert.ok(finding.message.includes('2 session'));
+    assert.ok(/~\d+ tokens/.test(finding.message));
+    assert.equal(finding.hotspots[0].readCount, 2);
+    assert.equal(finding.hotspots[0].sessionCount, 2);
+  });
+
+  it('does not treat Write-only events as hotspot reads', () => {
+    writeFile(dir, 'hot.js', generateLines(900));
+    const events = [
+      { tool: 'Write', type: 'tool', path: 'hot.js', session_id: 's1' },
+      { tool: 'Write', type: 'tool', path: 'hot.js', session_id: 's1' },
+      { tool: 'Edit', type: 'tool', path: 'hot.js', session_id: 's1' },
+    ];
+    const result = auditFileSizing(dir, events);
+    assert.ok(!result.findings.some((f) => f.title.includes('hotspot')));
+  });
+
+  it('puts guardrails above findings and does not chase the score', () => {
+    writeDir(dir, 'dist');
+    writeFile(dir, 'dist/x.js', 'x');
+    const prompt = buildAuditPrompt(runAudit(dir));
+    const guard = prompt.indexOf('## Guardrails');
+    const findings = prompt.search(/## High-priority|## Medium-priority|## Informational/);
+    assert.ok(guard >= 0);
+    assert.ok(findings > guard);
+    assert.ok(/Do not modify lockfiles, generated artifacts, or migration metadata/.test(prompt));
+    assert.ok(/Do not chase the readiness score/.test(prompt));
+    assert.ok(/Confirm with a human before adding a contract/.test(prompt));
+    assert.ok(/measurement, not the goal/.test(prompt));
+    assert.ok(!/verify the score improved/.test(prompt));
+  });
+
+  it('does not recommend AGENTS.md until existing rules are checked', () => {
+    writeFile(dir, '.cursor/rules/workflow.mdc',
+      '---\nalwaysApply: true\n---\nRun tests with npm test. Lint with npm run lint. Build with npm run build.\n');
+    writeFile(dir, 'package.json', JSON.stringify({
+      scripts: { test: 'node --test', lint: 'eslint .', build: 'node -e "0"' },
+    }));
+    const result = auditAgentErgonomics(dir);
+    assert.ok(!result.findings.some((f) => f.title.includes('No AGENTS.md')));
+    const finding = result.findings.find((f) => /Cursor rules/.test(f.title));
+    assert.ok(finding);
+    assert.ok(finding.message.includes('.cursor/rules/workflow.mdc'));
+    assert.ok(/Do not add a new AGENTS.md/.test(finding.suggestion));
+  });
+
+  it('includes discovered scripts when AGENTS.md is still warranted', () => {
+    writeFile(dir, '.cursor/rules/style.mdc',
+      '---\nalwaysApply: true\n---\nPrefer small functions.\n');
+    writeFile(dir, 'package.json', JSON.stringify({
+      scripts: { test: 'node --test test/*.test.js', lint: 'eslint .' },
+    }));
+    const ergo = auditAgentErgonomics(dir);
+    const finding = ergo.findings.find((f) => /AGENTS\.md/.test(f.title + f.suggestion));
+    assert.ok(finding);
+    assert.ok(/npm test|npm run/.test(finding.suggestion));
+    const prompt = buildAuditPrompt(runAudit(dir));
+    assert.ok(prompt.includes('## Project conventions'));
+    assert.ok(/npm test/.test(prompt));
+    assert.ok(/keep it short/i.test(prompt));
+  });
+
+  it('does not double-count a missing .cursorignore and the lockfile that caused it', () => {
+    writeFile(dir, 'package-lock.json', '{}');
+    const result = runAudit(dir);
+    const missing = result.findings.find((f) => f.title === 'Missing .cursorignore');
+    const lock = result.findings.find((f) => f.title.includes('lockfile'));
+    assert.ok(missing);
+    assert.ok(lock);
+    assert.equal(missing.counts_toward_score, false);
+    const scored = result.findings.filter((f) => f.counts_toward_score !== false);
+    assert.equal(result.score, computeScore(scored));
+    const withDoubleCount = computeScore(result.findings.map((f) => ({ ...f, counts_toward_score: true })));
+    assert.ok(result.score > withDoubleCount);
+  });
+
+  it('emits a ready .claudeignore block only with Claude Code use', () => {
+    writeFile(dir, 'package-lock.json', '{}');
+    const without = buildAuditPrompt(runAudit(dir));
+    assert.ok(!without.includes('## Suggested .claudeignore'));
+    writeFile(dir, '.claude/settings.json', '{}');
+    const withClaude = runAudit(dir);
+    const prompt = buildAuditPrompt(withClaude);
+    assert.ok(prompt.includes('## Suggested .claudeignore'));
+    assert.ok(prompt.includes('keep it in sync with `.cursorignore`') || prompt.includes('keep it in sync with .cursorignore') || /keep it in sync with `.cursorignore`/.test(prompt));
+    assert.ok(withClaude.suggested_claudeignore.includes('package-lock.json'));
+  });
+
+  it('classifies lockfiles, snaps, maps, and contracts', () => {
+    assert.equal(classifyAuditPath('pnpm-lock.yaml'), 'lockfile');
+    assert.equal(classifyAuditPath('ui.snap'), 'snap');
+    assert.equal(classifyAuditPath('app.js.map'), 'map');
+    assert.equal(classifyAuditPath('openapi.json'), 'contract');
+    assert.equal(classifyAuditPath('foo.schema.json'), 'contract');
+    assert.equal(classifyAuditPath('migrations/meta/0000_snapshot.json'), 'orm-meta');
+    assert.equal(classifyAuditPath('src/app.js'), 'source');
   });
 });

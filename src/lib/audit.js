@@ -2,7 +2,12 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { parseRuleScope, listExistingAgentFiles, summarizeAlwaysOnRules } = require('./project-conventions');
+const {
+  listExistingAgentFiles,
+  summarizeAlwaysOnRules,
+  discoverProjectConventions,
+  formatProjectConventions,
+} = require('./project-conventions');
 
 const CHARS_PER_TOKEN = 4;
 function charsToTokens(chars) {
@@ -37,6 +42,20 @@ const OVERSIZED_HIGH = 800;
 
 const MCP_TOKENS_PER_SERVER = 1500;
 
+const IGNORE_KINDS = new Set(['lockfile', 'build', 'snap', 'map', 'minified', 'orm-meta']);
+const SOURCE_EXTS = new Set([
+  '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
+  '.py', '.rb', '.go', '.rs', '.java', '.kt', '.kts',
+  '.c', '.cc', '.cpp', '.h', '.hpp', '.cs', '.php',
+  '.swift', '.scala', '.sh', '.bash', '.zsh',
+  '.vue', '.svelte', '.css', '.scss', '.less',
+]);
+const DOC_EXTS = new Set(['.md', '.mdx', '.txt', '.rst', '.html', '.htm']);
+
+const TEST_DOC_RE = /\b(test|npm test|pnpm test|yarn test|pytest|jest|vitest|cargo test|go test)\b/;
+const BUILD_DOC_RE = /\b(build|npm run build|pnpm run build|make build|cargo build)\b/;
+const LINT_DOC_RE = /\b(lint|eslint|ruff|prettier|biome)\b/;
+
 function exists(dir, name) {
   try { return fs.existsSync(path.join(dir, name)); } catch { return false; }
 }
@@ -49,17 +68,107 @@ function statSafe(filePath) {
   try { return fs.statSync(filePath); } catch { return null; }
 }
 
-function isIgnored(relPath, ignorePatterns) {
-  const parts = relPath.split('/');
-  for (const pattern of ignorePatterns) {
-    if (!pattern || pattern.startsWith('#')) continue;
-    const trimmed = pattern.replace(/\/$/, '');
-    for (const part of parts) {
-      if (part === trimmed) return true;
+function normalizeRel(relPath) {
+  return String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function escapeRegex(text) {
+  return String(text).replace(/[.+^${}()|[\]\\]/g, '\\$&');
+}
+
+function globToRegexSource(glob) {
+  let i = 0;
+  let out = '';
+  while (i < glob.length) {
+    const c = glob[i];
+    if (c === '*') {
+      if (glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 3;
+          continue;
+        }
+        out += '.*';
+        i += 2;
+        continue;
+      }
+      out += '[^/]*';
+      i += 1;
+      continue;
     }
-    if (relPath === trimmed) return true;
+    if (c === '?') {
+      out += '[^/]';
+      i += 1;
+      continue;
+    }
+    out += escapeRegex(c);
+    i += 1;
   }
-  return false;
+  return out;
+}
+
+function compileIgnorePattern(raw) {
+  let pattern = String(raw || '').trim();
+  if (!pattern || pattern.startsWith('#')) return null;
+  let negate = false;
+  if (pattern.startsWith('!')) {
+    negate = true;
+    pattern = pattern.slice(1).trim();
+  }
+  if (pattern.startsWith('\\#') || pattern.startsWith('\\!')) {
+    pattern = pattern.slice(1);
+  }
+  if (!pattern) return null;
+  let dirOnly = false;
+  if (pattern.endsWith('/')) {
+    dirOnly = true;
+    pattern = pattern.slice(0, -1);
+  }
+  let anchored = false;
+  if (pattern.startsWith('/')) {
+    anchored = true;
+    pattern = pattern.slice(1);
+  }
+  if (!pattern) return null;
+  return {
+    negate,
+    dirOnly,
+    anchored: anchored || pattern.includes('/'),
+    source: globToRegexSource(pattern),
+  };
+}
+
+function compiledPatternMatches(relPath, compiled, isDir) {
+  const rel = normalizeRel(relPath);
+  if (!rel || !compiled) return false;
+  const re = compiled.anchored
+    ? new RegExp(`^${compiled.source}(?:/.*)?$`)
+    : new RegExp(`(?:^|/)${compiled.source}(?:/.*)?$`);
+
+  if (compiled.dirOnly) {
+    if (isDir && re.test(rel)) return true;
+    const parts = rel.split('/');
+    const last = isDir ? parts.length : parts.length - 1;
+    for (let i = 1; i <= last; i++) {
+      const parent = parts.slice(0, i).join('/');
+      if (re.test(parent)) return true;
+    }
+    return false;
+  }
+
+  return re.test(rel);
+}
+
+function isIgnored(relPath, ignorePatterns, isDir = false) {
+  let ignored = false;
+  for (const raw of ignorePatterns || []) {
+    const compiled = compileIgnorePattern(raw);
+    if (!compiled) continue;
+    if (compiledPatternMatches(relPath, compiled, isDir)) {
+      ignored = !compiled.negate;
+    }
+  }
+  return ignored;
 }
 
 function loadIgnorePatterns(dir, filename) {
@@ -100,10 +209,10 @@ function walkSourceFiles(dir, combinedIgnore, rootDir) {
 
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue;
-        if (isIgnored(relPath, combinedIgnore)) continue;
+        if (isIgnored(relPath, combinedIgnore, true)) continue;
         queue.push(fullPath);
       } else if (entry.isFile()) {
-        if (isIgnored(relPath, combinedIgnore)) continue;
+        if (isIgnored(relPath, combinedIgnore, false)) continue;
         const ext = path.extname(entry.name).toLowerCase();
         if (isBinaryExt(ext)) continue;
         files.push({ path: relPath, fullPath, ext });
@@ -113,29 +222,118 @@ function walkSourceFiles(dir, combinedIgnore, rootDir) {
   return files;
 }
 
+function isOrmMetaPath(relPath) {
+  const rel = normalizeRel(relPath).toLowerCase();
+  if (/(^|\/)migrations\/meta(\/|$)/.test(rel)) return true;
+  if (/(^|\/)drizzle\/meta(\/|$)/.test(rel)) return true;
+  if (/(^|\/)meta\/_journal\.json$/.test(rel)) return true;
+  if (/(^|\/)meta\/\d+_snapshot\.json$/.test(rel)) return true;
+  return false;
+}
+
+function isContractPath(relPath) {
+  const rel = normalizeRel(relPath);
+  const base = path.basename(rel).toLowerCase();
+  if (base === 'openapi.json' || base === 'openapi.yaml' || base === 'openapi.yml') return true;
+  if (base === 'swagger.json' || base === 'swagger.yaml' || base === 'swagger.yml') return true;
+  if (base.endsWith('.schema.json')) return true;
+  return false;
+}
+
+function classifyAuditPath(relPath) {
+  const rel = normalizeRel(relPath);
+  const base = path.basename(rel);
+  const ext = path.extname(base).toLowerCase();
+  const parts = rel.split('/');
+
+  if (LOCKFILES.includes(base)) return 'lockfile';
+  if (base.endsWith(SNAP_EXT)) return 'snap';
+  if (base.endsWith(MAP_EXT)) return 'map';
+  if (MINIFIED_PATTERNS.some((p) => base.endsWith(p))) return 'minified';
+  if (parts.some((part) => NOISY_DIRS.includes(part))) return 'build';
+  if (isOrmMetaPath(rel)) return 'orm-meta';
+  if (isContractPath(rel)) return 'contract';
+  if (DOC_EXTS.has(ext)) return 'docs';
+  if (SOURCE_EXTS.has(ext)) return 'source';
+  return 'source';
+}
+
+function hasClaudeCodeUse(dir) {
+  return exists(dir, 'CLAUDE.md')
+    || exists(dir, '.claude')
+    || exists(dir, '.claude/settings.json')
+    || exists(dir, '.claude/settings.local.json');
+}
+
+function formatSizedFile(file) {
+  return `${file.path} (${file.lines} lines, ~${file.tokens} tokens)`;
+}
+
+function instructionCoverage(text) {
+  const lower = String(text || '').toLowerCase();
+  return {
+    test: TEST_DOC_RE.test(lower),
+    build: BUILD_DOC_RE.test(lower),
+    lint: LINT_DOC_RE.test(lower),
+  };
+}
+
+function coverageComplete(coverage) {
+  return Boolean(coverage && coverage.test && (coverage.build || coverage.lint));
+}
+
+function formatDiscoveredScripts(conventions) {
+  const commands = (conventions && conventions.commands) || [];
+  if (!commands.length) return '';
+  return commands.map((cmd) => `${cmd.kind}: ${cmd.invoke}`).join('; ');
+}
+
+function collectRuleCoverage(dir, agentFiles) {
+  const ruleFiles = (agentFiles || []).filter((f) => String(f.path || '').startsWith('.cursor/rules/'));
+  if (!ruleFiles.length) return { hasRules: false, coverage: { test: false, build: false, lint: false }, alwaysApply: [] };
+  let blob = '';
+  const alwaysApply = [];
+  for (const file of ruleFiles) {
+    blob += `\n${readText(path.join(dir, file.path)) || ''}`;
+    if (file.always_apply === true) alwaysApply.push(file.path);
+  }
+  return {
+    hasRules: true,
+    coverage: instructionCoverage(blob),
+    alwaysApply,
+    ruleFiles: ruleFiles.map((f) => f.path),
+  };
+}
+
 function auditIgnoreNoise(dir) {
   const findings = [];
   const hasCursorignore = exists(dir, '.cursorignore');
   const hasClaudeignore = exists(dir, '.claudeignore');
+  const claudeCodeUse = hasClaudeCodeUse(dir);
   const gitignorePatterns = loadIgnorePatterns(dir, '.gitignore');
   const cursorignorePatterns = hasCursorignore ? loadIgnorePatterns(dir, '.cursorignore') : [];
   const allIgnore = [...gitignorePatterns, ...cursorignorePatterns];
   const suggestedIgnores = [];
+  const suggestedContracts = [];
 
   const presentNoisyDirs = NOISY_DIRS.filter((d) => exists(dir, d));
-  const unignoredNoisyDirs = presentNoisyDirs.filter((d) => !isIgnored(d, allIgnore));
+  const unignoredNoisyDirs = presentNoisyDirs.filter((d) => !isIgnored(d, allIgnore, true));
 
-  const presentLockfiles = LOCKFILES.filter((f) => exists(dir, f));
-  const unignoredLockfiles = presentLockfiles.filter((f) => !isIgnored(f, allIgnore));
-
+  const sourceFiles = walkSourceFiles(dir, [], dir);
+  const unignoredLockfiles = [];
   const unignoredMinified = [];
   const unignoredMaps = [];
   const unignoredSnaps = [];
+  const unignoredOrmMeta = [];
   const unignoredLargeData = [];
+  const unignoredContracts = [];
 
-  const sourceFiles = walkSourceFiles(dir, [], dir);
   for (const file of sourceFiles) {
     const name = path.basename(file.path);
+    const kind = classifyAuditPath(file.path);
+    if (kind === 'lockfile' && !isIgnored(file.path, allIgnore)) {
+      unignoredLockfiles.push(file.path);
+    }
     if (MINIFIED_PATTERNS.some((p) => name.endsWith(p)) && !isIgnored(file.path, allIgnore)) {
       unignoredMinified.push(file.path);
     }
@@ -145,24 +343,33 @@ function auditIgnoreNoise(dir) {
     if (name.endsWith(SNAP_EXT) && !isIgnored(file.path, allIgnore)) {
       unignoredSnaps.push(file.path);
     }
-    if (LARGE_DATA_EXTS.has(file.ext)) {
-      const stat = statSafe(file.fullPath);
-      if (stat && stat.size > LARGE_DATA_THRESHOLD && !isIgnored(file.path, allIgnore)) {
+    if (kind === 'orm-meta' && !isIgnored(file.path, allIgnore)) {
+      unignoredOrmMeta.push(file.path);
+    }
+    const stat = (kind === 'contract' || LARGE_DATA_EXTS.has(file.ext))
+      ? statSafe(file.fullPath)
+      : null;
+    if (stat && stat.size > LARGE_DATA_THRESHOLD && !isIgnored(file.path, allIgnore)) {
+      if (kind === 'contract') {
+        unignoredContracts.push({ path: file.path, size: stat.size });
+      } else if (kind !== 'orm-meta' && kind !== 'lockfile' && LARGE_DATA_EXTS.has(file.ext)) {
         unignoredLargeData.push({ path: file.path, size: stat.size });
       }
     }
   }
 
   const noisyArtifacts = unignoredNoisyDirs.length + unignoredLockfiles.length +
-    unignoredMinified.length + unignoredMaps.length;
+    unignoredMinified.length + unignoredMaps.length + unignoredSnaps.length +
+    unignoredOrmMeta.length + unignoredLargeData.length;
 
   if (!hasCursorignore && noisyArtifacts > 0) {
     findings.push({
       severity: 'high',
       axis: 'ignore',
       title: 'Missing .cursorignore',
-      message: `No .cursorignore found but ${noisyArtifacts} noisy artifact(s) exist. Create one to prevent agents from reading build outputs, lockfiles, and minified bundles.`,
+      message: `No .cursorignore found but ${noisyArtifacts} noisy artifact(s) exist. Create one to prevent agents from reading build outputs, lockfiles, snapshots, and generated files.`,
       suggestion: 'Create a .cursorignore file with the suggested entries below.',
+      counts_toward_score: false,
     });
   }
 
@@ -173,7 +380,7 @@ function auditIgnoreNoise(dir) {
       axis: 'ignore',
       title: 'Unignored build/cache directories',
       message: `${unignoredNoisyDirs.length} build/cache director${unignoredNoisyDirs.length === 1 ? 'y' : 'ies'} present and not ignored: ${unignoredNoisyDirs.join(', ')}. These flood agent grep/read with generated code.`,
-      suggestion: `Add to .cursorignore: ${unignoredNoisyDirs.map((d) => d + '/').join(', ')}`,
+      suggestion: `Add to .cursorignore: ${unignoredNoisyDirs.map((d) => d + '/').join(', ')}. Do not edit generated files in those directories.`,
     });
   }
 
@@ -183,7 +390,7 @@ function auditIgnoreNoise(dir) {
       severity: 'medium',
       axis: 'ignore',
       title: 'Unignored lockfiles',
-      message: `${unignoredLockfiles.length} lockfile(s) not ignored: ${unignoredLockfiles.join(', ')}. Each can be 10k+ lines and pollutes grep results.`,
+      message: `${unignoredLockfiles.length} lockfile(s) not ignored: ${unignoredLockfiles.join(', ')}. Each can be 10k+ lines and pollutes grep results. Do not split or edit lockfiles.`,
       suggestion: `Add to .cursorignore: ${unignoredLockfiles.join(', ')}`,
     });
   }
@@ -198,8 +405,8 @@ function auditIgnoreNoise(dir) {
       severity: 'medium',
       axis: 'ignore',
       title: 'Unignored minified bundles',
-      message: `${unignoredMinified.length} minified/bundle file(s) found and not ignored.`,
-      suggestion: 'Add *.min.js, *.min.css, *.bundle.js to .cursorignore.',
+      message: `${unignoredMinified.length} minified/bundle file(s) found and not ignored: ${unignoredMinified.slice(0, 8).join(', ')}${unignoredMinified.length > 8 ? '...' : ''}.`,
+      suggestion: 'Add *.min.js, *.min.css, *.bundle.js to .cursorignore. Do not split generated bundles.',
     });
   }
 
@@ -209,7 +416,7 @@ function auditIgnoreNoise(dir) {
       severity: 'info',
       axis: 'ignore',
       title: 'Unignored source maps',
-      message: `${unignoredMaps.length} source map file(s) (.map) not ignored.`,
+      message: `${unignoredMaps.length} source map file(s) (.map) not ignored: ${unignoredMaps.slice(0, 8).join(', ')}${unignoredMaps.length > 8 ? '...' : ''}.`,
       suggestion: 'Add *.map to .cursorignore.',
     });
   }
@@ -220,31 +427,70 @@ function auditIgnoreNoise(dir) {
       severity: 'info',
       axis: 'ignore',
       title: 'Unignored snapshot files',
-      message: `${unignoredSnaps.length} snapshot file(s) (.snap) not ignored.`,
-      suggestion: 'Add *.snap to .cursorignore.',
+      message: `${unignoredSnaps.length} snapshot file(s) (.snap) not ignored: ${unignoredSnaps.join(', ')}.`,
+      suggestion: 'Add *.snap to .cursorignore. Do not split snapshot files.',
+    });
+  }
+
+  if (unignoredOrmMeta.length) {
+    const metaDirs = [...new Set(unignoredOrmMeta.map((p) => {
+      const idx = p.toLowerCase().lastIndexOf('/meta/');
+      if (idx >= 0) return p.slice(0, idx + '/meta'.length) + '/';
+      if (p.toLowerCase().startsWith('meta/')) return 'meta/';
+      return p;
+    }))];
+    for (const entry of metaDirs) {
+      if (!suggestedIgnores.includes(entry)) suggestedIgnores.push(entry);
+    }
+    findings.push({
+      severity: 'medium',
+      axis: 'ignore',
+      title: 'Unignored ORM migration metadata',
+      message: `${unignoredOrmMeta.length} ORM metadata file(s) not ignored: ${unignoredOrmMeta.slice(0, 8).join(', ')}${unignoredOrmMeta.length > 8 ? '...' : ''}. These are generated migration artifacts.`,
+      suggestion: `Add to .cursorignore: ${metaDirs.join(', ')}. Do not split or edit migration metadata.`,
     });
   }
 
   if (unignoredLargeData.length) {
+    for (const f of unignoredLargeData) {
+      if (!suggestedIgnores.includes(f.path)) suggestedIgnores.push(f.path);
+    }
     findings.push({
       severity: 'medium',
       axis: 'ignore',
       title: 'Large data/fixture files not ignored',
       message: `${unignoredLargeData.length} data file(s) over 50 KB not ignored: ${unignoredLargeData.slice(0, 5).map((f) => f.path).join(', ')}${unignoredLargeData.length > 5 ? '...' : ''}.`,
-      suggestion: 'Add large data files or their directories to .cursorignore.',
+      suggestion: `Add to .cursorignore: ${unignoredLargeData.slice(0, 8).map((f) => f.path).join(', ')}`,
     });
   }
 
-  if (!hasClaudeignore && !hasCursorignore && noisyArtifacts > 0) {
+  if (unignoredContracts.length) {
+    for (const f of unignoredContracts) suggestedContracts.push(f.path);
+    findings.push({
+      severity: 'medium',
+      axis: 'ignore',
+      title: 'Large contract/schema files',
+      message: `${unignoredContracts.length} contract or schema file(s) over 50 KB: ${unignoredContracts.map((f) => f.path).join(', ')}. Use Grep, jq, or offset reads. Do not add these to .cursorignore unless a human confirms.`,
+      suggestion: 'Keep contracts readable with filtered access (Grep/jq or offset/limit). Confirm with a human before ignoring a contract.',
+    });
+  }
+
+  if (!hasClaudeignore && claudeCodeUse && (noisyArtifacts > 0 || suggestedIgnores.length > 0)) {
     findings.push({
       severity: 'info',
       axis: 'ignore',
-      title: 'No .claudeignore either',
-      message: 'Claude Code also supports .claudeignore for the same purpose.',
+      title: 'No .claudeignore',
+      message: 'This repository shows Claude Code use. Claude Code also supports .claudeignore for the same ignore list as .cursorignore.',
+      suggestion: 'Create .claudeignore with the same entries as .cursorignore and keep the two files in sync.',
     });
   }
 
-  return { findings, suggestedIgnores };
+  return {
+    findings,
+    suggestedIgnores,
+    suggestedContracts,
+    hasClaudeCode: claudeCodeUse,
+  };
 }
 
 function auditInstructionTax(dir) {
@@ -263,21 +509,22 @@ function auditInstructionTax(dir) {
   }
   const alwaysApplyTokens = charsToTokens(alwaysApplyTotalChars);
   const alwaysApplyLines = Math.ceil(alwaysApplyTotalChars / 80);
+  const alwaysApplyPaths = alwaysApplyFiles.map((f) => f.path);
 
   if (alwaysApplyFiles.length > 0 && (alwaysApplyLines > 500 || alwaysApplyTokens > 2000)) {
     findings.push({
       severity: 'high',
       axis: 'instructions',
       title: 'High alwaysApply rule tax',
-      message: `${alwaysApplyFiles.length} alwaysApply rule(s) totalling ~${alwaysApplyTokens} tokens (~${alwaysApplyTotalChars} chars). This is injected on every turn of every session. Consider converting some to glob-scoped rules.`,
-      suggestion: 'Review alwaysApply rules and convert file-specific guidance to glob-scoped .mdc rules.',
+      message: `${alwaysApplyFiles.length} alwaysApply rule(s) totalling ~${alwaysApplyTokens} tokens (~${alwaysApplyTotalChars} chars): ${alwaysApplyPaths.join(', ')}. This is injected on every turn of every session. Consider converting some to glob-scoped rules.`,
+      suggestion: `Review alwaysApply rules (${alwaysApplyPaths.join(', ')}) and convert file-specific guidance to glob-scoped .mdc rules.`,
     });
   } else if (alwaysApplyFiles.length > 3) {
     findings.push({
       severity: 'medium',
       axis: 'instructions',
       title: 'Many alwaysApply rules',
-      message: `${alwaysApplyFiles.length} rules have alwaysApply: true. Each adds to the fixed context tax on every turn.`,
+      message: `${alwaysApplyFiles.length} rules have alwaysApply: true: ${alwaysApplyPaths.join(', ')}. Each adds to the fixed context tax on every turn.`,
       suggestion: 'Consider converting file-specific alwaysApply rules to glob-scoped rules.',
     });
   }
@@ -386,11 +633,13 @@ function auditInstructionTax(dir) {
     findings,
     alwaysApply: {
       files: alwaysApplyFiles.length,
+      paths: alwaysApplyPaths,
       total_chars: alwaysApplyTotalChars,
       total_tokens: alwaysApplyTokens,
     },
     totalRuleFiles: mdcFiles.length,
     agentFiles,
+    alwaysOnRules,
   };
 }
 
@@ -485,6 +734,19 @@ function auditMcpConfig(dir, sessionEvents) {
   };
 }
 
+function sizingAdvice(kind) {
+  if (IGNORE_KINDS.has(kind)) {
+    return 'Ignore these generated or lock files. Never split or edit them.';
+  }
+  if (kind === 'contract') {
+    return 'Use Grep, jq, or offset/limit reads. Do not ignore a contract unless a human confirms, and do not split it as if it were application source.';
+  }
+  if (kind === 'docs') {
+    return 'Prefer offset/limit reads for long docs. Split only if a human confirms the file is hand-maintained source.';
+  }
+  return 'Split named source files into focused modules when feasible. Use offset/limit reads for files that must stay large. Confirm before splitting a module.';
+}
+
 function auditFileSizing(dir, sessionEvents) {
   const findings = [];
   const gitignorePatterns = loadIgnorePatterns(dir, '.gitignore');
@@ -506,48 +768,89 @@ function auditFileSizing(dir, sessionEvents) {
         chars: text.length,
         tokens: charsToTokens(text.length),
         severity: lineCount >= OVERSIZED_HIGH ? 'high' : 'warning',
+        kind: classifyAuditPath(file.path),
       });
     }
   }
 
   oversized.sort((a, b) => b.lines - a.lines);
 
-  if (oversized.length) {
-    const high = oversized.filter((f) => f.severity === 'high');
-    const warn = oversized.filter((f) => f.severity === 'warning');
+  const sourceHigh = oversized.filter((f) => f.severity === 'high' && (f.kind === 'source' || f.kind === 'docs'));
+  const sourceWarn = oversized.filter((f) => f.severity === 'warning' && (f.kind === 'source' || f.kind === 'docs'));
+  const contractOversized = oversized.filter((f) => f.kind === 'contract');
+  const ignoreOversized = oversized.filter((f) => IGNORE_KINDS.has(f.kind));
 
-    if (high.length) {
-      findings.push({
-        severity: 'high',
-        axis: 'file-sizing',
-        title: 'Token bomb files (>800 lines)',
-        message: `${high.length} source file(s) exceed 800 lines. Each full read consumes ${high[0] ? '~' + high[0].tokens + '+' : 'many'} tokens. Top: ${high.slice(0, 5).map((f) => `${f.path} (${f.lines} lines)`).join(', ')}.`,
-        suggestion: 'Split large files into focused modules. Use offset/limit reads for files that must stay large.',
-      });
+  if (sourceHigh.length) {
+    const realSource = sourceHigh.filter((f) => f.kind === 'source');
+    const docs = sourceHigh.filter((f) => f.kind === 'docs');
+    const parts = [];
+    if (realSource.length) {
+      parts.push(`Source files that may be split: ${realSource.map(formatSizedFile).join(', ')}.`);
     }
-    if (warn.length) {
-      findings.push({
-        severity: 'medium',
-        axis: 'file-sizing',
-        title: 'Oversized source files (>400 lines)',
-        message: `${warn.length} source file(s) between 400–800 lines. Consider splitting for better agent ergonomics.`,
-        suggestion: 'Split logic into smaller, focused modules when feasible.',
-      });
+    if (docs.length) {
+      parts.push(`Long docs: ${docs.map(formatSizedFile).join(', ')}. Prefer offset/limit reads.`);
     }
+    findings.push({
+      severity: 'high',
+      axis: 'file-sizing',
+      title: 'Token bomb files (>800 lines)',
+      message: `${sourceHigh.length} file(s) exceed 800 lines. ${parts.join(' ')}`,
+      suggestion: realSource.length
+        ? `Split only these source files if needed: ${realSource.map((f) => f.path).join(', ')}. Confirm before splitting a module. Never split lockfiles, generated artifacts, or migration metadata.`
+        : 'Use offset/limit reads for these long docs. Do not split generated files.',
+    });
+  }
+  if (sourceWarn.length) {
+    findings.push({
+      severity: 'medium',
+      axis: 'file-sizing',
+      title: 'Oversized files (400–800 lines)',
+      message: `${sourceWarn.length} file(s) between 400–800 lines: ${sourceWarn.map(formatSizedFile).join(', ')}.`,
+      suggestion: sourceWarn.some((f) => f.kind === 'source')
+        ? `Consider splitting these source files when feasible: ${sourceWarn.filter((f) => f.kind === 'source').map((f) => f.path).join(', ')}. Confirm before splitting a module.`
+        : 'Prefer offset/limit reads for these long files.',
+    });
+  }
+  if (contractOversized.length) {
+    findings.push({
+      severity: contractOversized.some((f) => f.severity === 'high') ? 'high' : 'medium',
+      axis: 'file-sizing',
+      title: 'Large contract/schema files need filtered access',
+      message: `${contractOversized.length} contract or schema file(s) are large: ${contractOversized.map(formatSizedFile).join(', ')}.`,
+      suggestion: sizingAdvice('contract'),
+    });
+  }
+  if (ignoreOversized.length) {
+    findings.push({
+      severity: 'medium',
+      axis: 'file-sizing',
+      title: 'Large generated or lock files should be ignored',
+      message: `${ignoreOversized.length} oversized lockfile, snapshot, map, build, or ORM metadata file(s): ${ignoreOversized.map((f) => `${formatSizedFile(f)} [${f.kind}]`).join(', ')}.`,
+      suggestion: 'Add these paths to .cursorignore. Never split or edit lockfiles, generated artifacts, or migration metadata.',
+    });
   }
 
   if (sessionEvents && sessionEvents.length && oversized.length) {
-    const readCounts = new Map();
+    const readStats = new Map();
     for (const event of sessionEvents) {
-      if ((event.tool === 'Read' || event.type === 'tool') && event.path) {
-        const rel = event.path.replace(/\\/g, '/');
-        const normed = rel.startsWith('/') ? path.relative(dir, rel).replace(/\\/g, '/') : rel;
-        readCounts.set(normed, (readCounts.get(normed) || 0) + 1);
-      }
+      if (event.tool !== 'Read' || !event.path) continue;
+      const rel = event.path.replace(/\\/g, '/');
+      const normed = rel.startsWith('/') ? path.relative(dir, rel).replace(/\\/g, '/') : rel;
+      const cur = readStats.get(normed) || { readCount: 0, sessions: new Set() };
+      cur.readCount += 1;
+      if (event.session_id) cur.sessions.add(event.session_id);
+      readStats.set(normed, cur);
     }
 
     const hotspots = oversized
-      .map((f) => ({ ...f, readCount: readCounts.get(f.path) || 0 }))
+      .map((f) => {
+        const stats = readStats.get(f.path) || { readCount: 0, sessions: new Set() };
+        return {
+          ...f,
+          readCount: stats.readCount,
+          sessionCount: stats.sessions.size || (stats.readCount ? 1 : 0),
+        };
+      })
       .filter((f) => f.readCount >= 2)
       .sort((a, b) => b.readCount * b.tokens - a.readCount * a.tokens);
 
@@ -556,8 +859,10 @@ function auditFileSizing(dir, sessionEvents) {
         severity: 'high',
         axis: 'file-sizing',
         title: 'Oversized file hotspots (session cross-reference)',
-        message: `${hotspots.length} oversized file(s) are also frequently read in sessions. Top: ${hotspots.slice(0, 3).map((f) => `${f.path} (${f.lines} lines, read ${f.readCount}x)`).join(', ')}.`,
-        suggestion: 'These are high-impact targets for splitting or using offset/limit reads.',
+        message: `${hotspots.length} oversized file(s) are also frequently read in sessions. Top: ${hotspots.slice(0, 5).map((f) => `${f.path} (${f.lines} lines, ~${f.tokens} tokens, ${f.readCount} Read(s) across ${f.sessionCount} session(s), ${f.kind})`).join(', ')}.`,
+        suggestion: hotspots.every((f) => IGNORE_KINDS.has(f.kind))
+          ? 'Ignore these generated or lock files. Never split them.'
+          : 'Classify each hotspot before acting: ignore generated/lock files, use Grep/jq or offset reads for contracts, and split only named source files after confirmation.',
         hotspots: hotspots.slice(0, 10),
       });
     }
@@ -616,44 +921,63 @@ function auditFileNaming(dir) {
   return { findings };
 }
 
-function auditAgentErgonomics(dir) {
+function auditAgentErgonomics(dir, conventions) {
   const findings = [];
+  const discovered = conventions || discoverProjectConventions(dir);
+  const scriptList = formatDiscoveredScripts(discovered);
 
   const hasAgentsMd = exists(dir, 'AGENTS.md');
   const hasClaudeMd = exists(dir, 'CLAUDE.md');
+  const agentFiles = listExistingAgentFiles(dir);
+  const ruleInfo = collectRuleCoverage(dir, agentFiles);
 
   if (!hasAgentsMd && !hasClaudeMd) {
-    findings.push({
-      severity: 'high',
-      axis: 'ergonomics',
-      title: 'No AGENTS.md or CLAUDE.md',
-      message: 'No root agent instruction file found. Without one, agents spend turns discovering how to test, build, and lint.',
-      suggestion: 'Create AGENTS.md documenting targeted test/build/lint commands and project conventions.',
-    });
+    if (ruleInfo.hasRules) {
+      const alwaysNames = ruleInfo.alwaysApply.length
+        ? ruleInfo.alwaysApply.join(', ')
+        : 'none';
+      const covered = coverageComplete(ruleInfo.coverage);
+      findings.push({
+        severity: covered ? 'info' : 'medium',
+        axis: 'ergonomics',
+        title: covered
+          ? 'Cursor rules already cover agent commands'
+          : 'Check existing Cursor rules before adding AGENTS.md',
+        message: `.cursor/rules already exist (${ruleInfo.ruleFiles.join(', ')}). alwaysApply files: ${alwaysNames}. Check those rules for test/build/lint coverage before adding a root AGENTS.md.`,
+        suggestion: covered
+          ? 'Do not add a new AGENTS.md. The existing Cursor rules already document test/build/lint commands.'
+          : `If the existing rules do not document test/build/lint commands, add a short AGENTS.md${scriptList ? ` with: ${scriptList}` : ''}. Keep the file short and do not duplicate the existing rules.`,
+      });
+    } else {
+      findings.push({
+        severity: 'high',
+        axis: 'ergonomics',
+        title: 'No AGENTS.md or CLAUDE.md',
+        message: 'No root agent instruction file found. Without one, agents spend turns discovering how to test, build, and lint.',
+        suggestion: `Create a short AGENTS.md documenting targeted test/build/lint commands and project conventions${scriptList ? `: ${scriptList}` : ''}. Keep the file short.`,
+      });
+    }
   } else {
     const file = hasAgentsMd ? 'AGENTS.md' : 'CLAUDE.md';
     const text = readText(path.join(dir, file)) || '';
-    const lower = text.toLowerCase();
-    const hasTestDocs = /\b(test|npm test|pytest|jest|vitest|cargo test|go test)\b/.test(lower);
-    const hasBuildDocs = /\b(build|npm run build|make build|cargo build)\b/.test(lower);
-    const hasLintDocs = /\b(lint|eslint|ruff|prettier|biome)\b/.test(lower);
+    const coverage = instructionCoverage(text);
 
-    if (!hasTestDocs) {
+    if (!coverage.test) {
       findings.push({
         severity: 'medium',
         axis: 'ergonomics',
         title: `${file} missing test commands`,
         message: `${file} does not document how to run tests. Agents will guess and may run expensive discovery loops.`,
-        suggestion: `Add targeted test commands to ${file} (e.g. "Run tests: npm test").`,
+        suggestion: `Add targeted test commands to ${file}${scriptList ? ` (${scriptList})` : ' (e.g. "Run tests: npm test")'}. Keep the file short.`,
       });
     }
-    if (!hasBuildDocs && !hasLintDocs) {
+    if (!coverage.build && !coverage.lint) {
       findings.push({
         severity: 'info',
         axis: 'ergonomics',
         title: `${file} missing build/lint docs`,
         message: `${file} does not document build or lint commands.`,
-        suggestion: `Add build/lint commands to ${file} for faster agent onboarding.`,
+        suggestion: `Add build/lint commands to ${file}${scriptList ? ` (${scriptList})` : ''} for faster agent onboarding. Keep the file short.`,
       });
     }
   }
@@ -692,6 +1016,7 @@ function auditAgentErgonomics(dir) {
 function computeScore(findings) {
   let score = 100;
   for (const f of findings) {
+    if (f.counts_toward_score === false) continue;
     if (f.severity === 'high') score -= 12;
     else if (f.severity === 'medium') score -= 5;
     else if (f.severity === 'info') score -= 1;
@@ -730,13 +1055,14 @@ function runAudit(dir, options = {}) {
   const sessionsFile = options.sessions || null;
   const sessionEvents = loadSessionEvents(targetDir, sessionsFile);
   const hasSessionData = sessionEvents.length > 0;
+  const conventions = discoverProjectConventions(targetDir);
 
   const ignoreResult = auditIgnoreNoise(targetDir);
   const instructionResult = auditInstructionTax(targetDir);
   const mcpResult = auditMcpConfig(targetDir, hasSessionData ? sessionEvents : null);
   const fileSizingResult = auditFileSizing(targetDir, hasSessionData ? sessionEvents : null);
   const namingResult = auditFileNaming(targetDir);
-  const ergonomicsResult = auditAgentErgonomics(targetDir);
+  const ergonomicsResult = auditAgentErgonomics(targetDir, conventions);
 
   const allFindings = [
     ...ignoreResult.findings,
@@ -749,6 +1075,12 @@ function runAudit(dir, options = {}) {
 
   const score = computeScore(allFindings);
   const contextTax = computeFixedContextTax(instructionResult, mcpResult);
+  const suggestedContracts = [...ignoreResult.suggestedContracts];
+  for (const file of fileSizingResult.oversized || []) {
+    if (file.kind === 'contract' && !suggestedContracts.includes(file.path)) {
+      suggestedContracts.push(file.path);
+    }
+  }
 
   return {
     directory: targetDir,
@@ -758,6 +1090,10 @@ function runAudit(dir, options = {}) {
     session_events_count: sessionEvents.length,
     findings: allFindings,
     suggested_cursorignore: ignoreResult.suggestedIgnores,
+    suggested_contracts: suggestedContracts,
+    suggested_claudeignore: ignoreResult.hasClaudeCode ? ignoreResult.suggestedIgnores : [],
+    has_claude_code: ignoreResult.hasClaudeCode,
+    project_conventions: conventions,
     details: {
       ignore: ignoreResult,
       instructions: instructionResult,
@@ -833,6 +1169,21 @@ function formatAuditTerminal(result, options = {}) {
     }
   }
 
+  if (result.suggested_contracts && result.suggested_contracts.length) {
+    lines.push(h('Contracts (confirm before ignoring)'));
+    for (const entry of result.suggested_contracts) {
+      lines.push(entry);
+    }
+  }
+
+  if (result.has_claude_code && result.suggested_claudeignore && result.suggested_claudeignore.length) {
+    lines.push(h('Suggested .claudeignore'));
+    lines.push('# Keep in sync with .cursorignore');
+    for (const entry of result.suggested_claudeignore) {
+      lines.push(entry);
+    }
+  }
+
   return lines.join('\n');
 }
 
@@ -846,20 +1197,44 @@ function redactAuditResult(result, redactor) {
     }));
 
   const redactedSuggest = result.suggested_cursorignore.map((e) => redactor.redactText(e));
+  const redactedContracts = (result.suggested_contracts || []).map((e) => redactor.redactText(e));
+  const redactedClaude = (result.suggested_claudeignore || []).map((e) => redactor.redactText(e));
 
   return {
     ...result,
     directory: 'repo',
     findings: redactFindings(result.findings),
     suggested_cursorignore: redactedSuggest,
+    suggested_contracts: redactedContracts,
+    suggested_claudeignore: redactedClaude,
+    project_conventions: result.project_conventions
+      ? {
+          ...result.project_conventions,
+          existing_agent_files: (result.project_conventions.existing_agent_files || []).map((f, i) => ({
+            path: `agent-file-${i + 1}`,
+            chars: f.chars,
+            excerpt: '[redacted]',
+            always_apply: f.always_apply,
+            globs: f.globs ? '[redacted]' : null,
+          })),
+        }
+      : result.project_conventions,
     details: {
       ignore: {
         findings: redactFindings(result.details.ignore.findings),
         suggestedIgnores: redactedSuggest,
+        suggestedContracts: redactedContracts,
+        hasClaudeCode: result.details.ignore.hasClaudeCode,
       },
       instructions: {
         ...result.details.instructions,
         findings: redactFindings(result.details.instructions.findings),
+        alwaysApply: result.details.instructions.alwaysApply
+          ? {
+              ...result.details.instructions.alwaysApply,
+              paths: (result.details.instructions.alwaysApply.paths || []).map((_, i) => `always-apply-${i + 1}`),
+            }
+          : result.details.instructions.alwaysApply,
         agentFiles: (result.details.instructions.agentFiles || []).map((f, i) => ({
           path: `agent-file-${i + 1}`,
           chars: f.chars,
@@ -893,13 +1268,27 @@ function redactAuditResult(result, redactor) {
   };
 }
 
+function agentsMdStillWarranted(result) {
+  return (result.findings || []).some((f) => {
+    const blob = `${f.title} ${f.suggestion || ''} ${f.message || ''}`;
+    return /add a short AGENTS\.md|Create a short AGENTS\.md|Create AGENTS\.md/i.test(blob);
+  });
+}
+
 function buildAuditPrompt(result) {
   const lines = [];
 
   lines.push('# tokenprof audit — repository readiness brief');
   lines.push('');
   lines.push('Use this brief to fix the LLM/AI-agent readiness issues found in this repository.');
-  lines.push('Apply the fixes in priority order (high → medium → info). Each fix is concrete and self-contained.');
+  lines.push('');
+  lines.push('## Guardrails');
+  lines.push('');
+  lines.push('- Do not modify lockfiles, generated artifacts, or migration metadata.');
+  lines.push('- Do not chase the readiness score. A higher number is not success by itself.');
+  lines.push('- Confirm with a human before adding a contract or schema to `.cursorignore`, and before splitting a module.');
+  lines.push('- Classify each large file before acting: ignore lockfiles, build output, `.snap`, maps, and ORM metadata; use Grep/jq or offset reads for contracts; split only named source files.');
+  lines.push('- Re-running `tokenprof audit` is a measurement, not the goal.');
   lines.push('');
   lines.push(`**Readiness score:** ${result.score}/100`);
   lines.push(`**Fixed context tax:** ~${result.fixed_context_tax.total_tokens} tokens/turn`);
@@ -908,6 +1297,10 @@ function buildAuditPrompt(result) {
   }
   if (result.fixed_context_tax.mcp_schema_tokens) {
     lines.push(`  - MCP schema overhead: ~${result.fixed_context_tax.mcp_schema_tokens} tokens`);
+  }
+  const alwaysApplyPaths = result.details?.instructions?.alwaysApply?.paths || [];
+  if (alwaysApplyPaths.length) {
+    lines.push(`  - alwaysApply files: ${alwaysApplyPaths.map((p) => `\`${p}\``).join(', ')}`);
   }
   lines.push('');
 
@@ -949,7 +1342,7 @@ function buildAuditPrompt(result) {
   if (result.suggested_cursorignore.length) {
     lines.push('## Suggested .cursorignore');
     lines.push('');
-    lines.push('Create or append to `.cursorignore`:');
+    lines.push('Create or append to `.cursorignore`. These entries are noise and generated artifacts, not contracts:');
     lines.push('');
     lines.push('```');
     lines.push('# Generated by tokenprof audit');
@@ -960,12 +1353,46 @@ function buildAuditPrompt(result) {
     lines.push('');
   }
 
+  if (result.suggested_contracts && result.suggested_contracts.length) {
+    lines.push('## Contracts and schemas');
+    lines.push('');
+    lines.push('Keep these readable with Grep, jq, or offset reads. Do not add them to `.cursorignore` unless a human confirms:');
+    lines.push('');
+    for (const entry of result.suggested_contracts) {
+      lines.push(`- \`${entry}\``);
+    }
+    lines.push('');
+  }
+
+  if (result.has_claude_code && result.suggested_claudeignore && result.suggested_claudeignore.length) {
+    lines.push('## Suggested .claudeignore');
+    lines.push('');
+    lines.push('This repository shows Claude Code use. Create or append to `.claudeignore` and keep it in sync with `.cursorignore`:');
+    lines.push('');
+    lines.push('```');
+    lines.push('# Generated by tokenprof audit — keep in sync with .cursorignore');
+    for (const entry of result.suggested_claudeignore) {
+      lines.push(entry);
+    }
+    lines.push('```');
+    lines.push('');
+  }
+
+  if (agentsMdStillWarranted(result) && result.project_conventions) {
+    for (const line of formatProjectConventions(result.project_conventions)) {
+      lines.push(line);
+    }
+    lines.push('');
+    lines.push('If you add AGENTS.md, keep it short and use the discovered commands above. Do not invent commands from another stack.');
+    lines.push('');
+  }
+
   if (!result.findings.length) {
     lines.push('No issues found. This repository is well-configured for LLM coding agents.');
   }
 
   lines.push('---');
-  lines.push('After applying fixes, re-run `tokenprof audit` to verify the score improved.');
+  lines.push('After applying safe fixes, re-run `tokenprof audit` to measure the result. Do not treat a higher score as the goal, and do not ignore contracts or split generated files to raise it.');
 
   return lines.join('\n');
 }
@@ -987,6 +1414,8 @@ module.exports = {
   charsToTokens,
   walkSourceFiles,
   loadIgnorePatterns,
+  isIgnored,
+  classifyAuditPath,
   NOISY_DIRS,
   LOCKFILES,
   OVERSIZED_WARNING,

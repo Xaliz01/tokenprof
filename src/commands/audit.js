@@ -19,6 +19,15 @@ async function auditCommand(args) {
     for (const f of result.details.file_sizing.oversized || []) {
       redactor.redactPath(f.path);
     }
+    for (const entry of result.suggested_cursorignore || []) {
+      redactor.redactPath(entry);
+    }
+    for (const entry of result.suggested_contracts || []) {
+      redactor.redactPath(entry);
+    }
+    for (const entry of result.details.instructions.alwaysApply?.paths || []) {
+      redactor.redactPath(entry);
+    }
     for (const c of result.details.mcp.configs || []) {
       for (const s of c.servers) redactor.redactGrep(s);
     }
