@@ -134,7 +134,14 @@ function buildUiData(options = {}) {
     details[a.session_id] = a;
   }
 
-  const totalCost = analyses.reduce((sum, a) => sum + (a.estimated_cost || 0), 0);
+  let costIncludesEstimate = false;
+  const totalCost = analyses.reduce((sum, a) => {
+    if (a.subagents && a.subagents.cost_estimate && a.subagents.cost_estimate.available) {
+      costIncludesEstimate = true;
+    }
+    const combined = a.cost_with_subagent_estimate;
+    return sum + (combined != null ? Number(combined) || 0 : (a.estimated_cost || 0));
+  }, 0);
   const totalTools = analyses.reduce((sum, a) => sum + (a.total_tool_calls || 0), 0);
   let cacheSum = 0;
   let cacheN = 0;
@@ -156,6 +163,7 @@ function buildUiData(options = {}) {
     overview: {
       total_sessions: sessions.length,
       total_estimated_cost: totalCost,
+      cost_includes_estimate: costIncludesEstimate,
       avg_cache_hit_pct: cacheN ? Math.round((cacheSum / cacheN) * 10) / 10 : 0,
       total_tool_calls: totalTools,
     },

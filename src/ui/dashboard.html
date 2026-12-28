@@ -98,6 +98,7 @@
       max-width: 1280px;
       margin: 0 auto;
       padding: 16px 20px 48px;
+      min-width: 0;
     }
     header.app-header {
       display: flex;
@@ -181,6 +182,7 @@
       gap: 16px;
       align-items: start;
     }
+    .layout-split > * { min-width: 0; }
     .panel {
       background: var(--bg-elevated);
       border: 1px solid var(--border);
@@ -614,25 +616,6 @@
       line-height: 1;
     }
     .tag-pill .tag-remove:hover { opacity: 1; }
-    .tag-input-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      align-items: center;
-      margin-top: 8px;
-    }
-    .tag-input-row input {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 4px 8px;
-      font-size: 12px;
-      width: 120px;
-    }
-    .tag-input-row button {
-      font-size: 12px;
-      padding: 4px 10px;
-    }
     .approve-btn { font-size: 12px; padding: 4px 10px; }
     .approve-btn.approved {
       background: var(--ok-soft);
@@ -651,6 +634,169 @@
     .filter-row select {
       font-size: 12px;
       padding: 3px 8px;
+      min-width: 0;
+      flex: 1 1 90px;
+    }
+    .session-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      align-items: center;
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .toolbar-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .status-seg {
+      display: inline-flex;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--bg-elevated);
+    }
+    .status-seg .approve-btn {
+      border: 0;
+      border-radius: 0;
+      border-right: 1px solid var(--border);
+      padding: 6px 12px;
+      background: transparent;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .status-seg .approve-btn:last-child { border-right: 0; }
+    .status-seg .approve-btn.pass-on {
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+    .status-seg .approve-btn.fail-on {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+    .status-seg .approve-btn.clear-on {
+      background: var(--bg-hover);
+      color: var(--text);
+    }
+    .task-field, .tag-input-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-top: 0;
+    }
+    .task-field input, .tag-input-row input {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+      width: 132px;
+    }
+    .task-field button, .tag-input-row button {
+      font-size: 12px;
+      padding: 5px 10px;
+    }
+    .spend-hero {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin: 14px 0 8px;
+    }
+    .spend-hero .stat-value { font-size: 24px; }
+    .spend-note {
+      margin: 0 0 10px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .spend-table td.num, .spend-table th.num { text-align: right; }
+    .spend-table td, .spend-table th { white-space: nowrap; }
+    .spend-scope {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      padding: 1px 7px;
+      border-radius: 999px;
+    }
+    .spend-scope.measured { background: var(--ok-soft); color: var(--ok); }
+    .spend-scope.estimate { background: var(--warn-soft); color: var(--warn); }
+    .spend-scope.mixed { background: var(--accent-soft); color: var(--accent); }
+    .actor-list { display: flex; flex-direction: column; gap: 8px; }
+    .actor-head-row, .actor-toggle {
+      display: grid;
+      grid-template-columns: minmax(0, 1.6fr) 72px 96px 80px;
+      gap: 10px;
+      align-items: center;
+    }
+    .actor-head-row {
+      padding: 0 12px 4px;
+      color: var(--text-muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .actor-head-row span:not(:first-child),
+    .actor-metric { text-align: right; }
+    .actor-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      overflow: hidden;
+    }
+    .actor-toggle {
+      width: 100%;
+      text-align: left;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      padding: 10px 12px;
+    }
+    .actor-toggle:hover { background: var(--bg-hover); }
+    .actor-name {
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .actor-task {
+      display: block;
+      margin-top: 2px;
+      max-width: 100%;
+      color: var(--text-muted);
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .actor-metric {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      text-align: right;
+    }
+    .actor-body {
+      padding: 0 12px 12px;
+      border-top: 1px solid var(--border);
+    }
+    .actor-more {
+      margin-top: 4px;
+    }
+    .session-empty-filter {
+      padding: 18px 14px;
+      color: var(--text-muted);
+      font-size: 13px;
     }
     .hidden { display: none !important; }
     .btn-copied {
@@ -679,12 +825,24 @@
       margin-bottom: 16px;
     }
     @media (max-width: 860px) {
+      .app { padding: 12px 12px 32px; }
       .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .layout-split { grid-template-columns: 1fr; }
+      .layout-split { grid-template-columns: minmax(0, 1fr); }
       .session-list { max-height: 280px; }
       .header-actions { margin-left: 0; width: 100%; }
+      .tabs { flex-wrap: wrap; }
       .stat-row { grid-template-columns: 1fr; }
+      .spend-hero { grid-template-columns: 1fr; }
+      .actor-head-row, .actor-toggle { grid-template-columns: minmax(0, 1fr) 64px 84px 72px; }
       .loop-grid { grid-template-columns: 1fr; }
+      .filter-row select { flex: 1 1 calc(50% - 8px); min-width: 0; }
+      .session-cost { white-space: normal; }
+      .spend-table { min-width: 520px; }
+    }
+    @media (max-width: 520px) {
+      .filter-row select { flex: 1 1 100%; }
+      .actor-head-row, .actor-toggle { grid-template-columns: minmax(0, 1fr) 58px 78px 64px; }
+      .actor-metric { font-size: 11px; }
     }
   </style>
 </head>
@@ -738,6 +896,9 @@
               </select>
               <select id="filterTag" title="Filter by tag">
                 <option value="">All tags</option>
+              </select>
+              <select id="filterTask" title="Filter by task">
+                <option value="">All tasks</option>
               </select>
             </div>
             <ul class="session-list" id="sessionList"></ul>
@@ -810,6 +971,9 @@
     auditPrompt: '',
     filterStatus: '',
     filterTag: '',
+    filterTask: '',
+    openActors: {},
+    showAllSubagents: false,
   };
 
   var el = {
@@ -844,6 +1008,7 @@
     statusLine: document.getElementById('statusLine'),
     filterStatus: document.getElementById('filterStatus'),
     filterTag: document.getElementById('filterTag'),
+    filterTask: document.getElementById('filterTask'),
     sessionFilterRow: document.getElementById('sessionFilterRow'),
   };
 
@@ -924,6 +1089,70 @@
       html += ' (' + escapeHtml(String(hit)) + '% cache hit)';
     }
     return html;
+  }
+
+  function sessionSpend(detail) {
+    var metrics = (detail && detail.metrics) || {};
+    var parentMeasured = detail && detail.measured !== false;
+    var parentCost = parentMeasured ? Number(detail.estimated_cost) || 0 : null;
+    var parentIn = parentMeasured ? Number(metrics.input_tokens) || 0 : 0;
+    var parentOut = parentMeasured ? Number(metrics.output_tokens) || 0 : 0;
+    var children = (detail && detail.subagents && detail.subagents.children) || [];
+    var subCost = 0;
+    var subIn = 0;
+    var subOut = 0;
+    var estimated = false;
+    var measuredChildren = 0;
+    var unavailable = 0;
+    children.forEach(function (child) {
+      var est = child.cost_estimate || {};
+      if (est.available) {
+        subCost += Number(est.estimated_cost) || 0;
+        subIn += Number(est.input_tokens) || 0;
+        subOut += Number(est.output_tokens) || 0;
+        if (est.measured) measuredChildren += 1;
+        else estimated = true;
+      } else if (child) {
+        unavailable += 1;
+      }
+    });
+    var agg = detail && detail.subagents && detail.subagents.cost_estimate;
+    if (children.length && subIn === 0 && subCost === 0 && agg && agg.available) {
+      subCost = Number(agg.estimated_cost) || 0;
+      subIn = Number(agg.input_tokens) || 0;
+      subOut = Number(agg.output_tokens) || 0;
+      estimated = true;
+    }
+    var hasSub = children.length > 0 || usedSubagentEstimate(detail);
+    var totalCost = parentCost == null ? null : parentCost + subCost;
+    return {
+      parentMeasured: parentMeasured,
+      parentCost: parentCost,
+      parentIn: parentIn,
+      parentOut: parentOut,
+      parentTokens: parentIn + parentOut,
+      subCost: subCost,
+      subIn: subIn,
+      subOut: subOut,
+      subTokens: subIn + subOut,
+      totalCost: totalCost,
+      totalIn: parentIn + subIn,
+      totalOut: parentOut + subOut,
+      totalTokens: parentIn + parentOut + subIn + subOut,
+      estimated: estimated,
+      measuredChildren: measuredChildren,
+      unavailable: unavailable,
+      hasSub: hasSub,
+    };
+  }
+
+  function formatSpendCost(cost, estimated) {
+    if (cost == null) return 'unmeasured';
+    return (estimated ? 'est. ' : '') + formatCost(cost);
+  }
+
+  function formatSpendTokens(tokens, estimated) {
+    return (estimated ? 'est. ' : '') + formatCompactTokens(tokens);
   }
 
   /** Compact impact: about 1.93M tokens · about $1.5524 (exact count in title). */
@@ -1094,14 +1323,30 @@
     });
   }
 
+  function currentOutcome(sessionId) {
+    var sessions = (state.data && state.data.sessions) || [];
+    var summary = sessions.find(function (s) { return s.session_id === sessionId; });
+    return (summary && summary.outcome) || {};
+  }
+
   function approveSession(sessionId, approved, taskId) {
     var body = { approved: approved === null ? null : Boolean(approved) };
     if (taskId !== undefined) body.task_id = taskId;
+    else {
+      var outcome = currentOutcome(sessionId);
+      if (outcome.task_id) body.task_id = outcome.task_id;
+    }
     return postApi('/api/sessions/' + encodeURIComponent(sessionId) + '/approve', body)
       .then(function () { return fetchData(); })
       .catch(function (err) {
         showError('Approve failed: ' + (err && err.message ? err.message : String(err)));
       });
+  }
+
+  function saveSessionTask(sessionId, taskId) {
+    var outcome = currentOutcome(sessionId);
+    var approved = outcome.success === true ? true : outcome.success === false ? false : null;
+    return approveSession(sessionId, approved, taskId || null);
   }
 
   function setSessionTags(sessionId, tags) {
@@ -1191,7 +1436,7 @@
   function renderKpis(overview) {
     var items = [
       { label: 'Sessions', value: String(overview.total_sessions || 0) },
-      { label: 'Est. cost', value: formatCost(overview.total_estimated_cost) },
+      { label: 'Est. session cost', value: (overview.cost_includes_estimate ? 'est. ' : '') + formatCost(overview.total_estimated_cost) },
       { label: 'Avg cache hit', value: formatPct(overview.avg_cache_hit_pct) },
       { label: 'Tool calls', value: String(overview.total_tool_calls || 0) },
     ];
@@ -1230,6 +1475,17 @@
     return Object.keys(tagSet).sort();
   }
 
+  function collectAllTasks(sessions) {
+    var taskSet = {};
+    var hasEmpty = false;
+    (sessions || []).forEach(function (s) {
+      var task = s.outcome && s.outcome.task_id;
+      if (task) taskSet[task] = true;
+      else hasEmpty = true;
+    });
+    return { tasks: Object.keys(taskSet).sort(), hasEmpty: hasEmpty };
+  }
+
   function fillFilterTag(sessions) {
     var tags = collectAllTags(sessions);
     var prev = state.filterTag;
@@ -1244,6 +1500,25 @@
     }
   }
 
+  function fillFilterTask(sessions) {
+    var collected = collectAllTasks(sessions);
+    var prev = state.filterTask;
+    var html = '<option value="">All tasks</option>';
+    if (collected.hasEmpty) html += '<option value="__none__">No task</option>';
+    html += collected.tasks.map(function (t) {
+      return '<option value="' + escapeHtml(t) + '">' + escapeHtml(t) + '</option>';
+    }).join('');
+    el.filterTask.innerHTML = html;
+    if (prev === '__none__' && collected.hasEmpty) {
+      el.filterTask.value = prev;
+    } else if (prev && collected.tasks.indexOf(prev) !== -1) {
+      el.filterTask.value = prev;
+    } else {
+      el.filterTask.value = '';
+      state.filterTask = '';
+    }
+  }
+
   function filterSessions(sessions) {
     return sessions.filter(function (s) {
       var outcome = s.outcome || {};
@@ -1251,14 +1526,28 @@
       if (state.filterStatus === 'failed' && outcome.success !== false) return false;
       if (state.filterStatus === 'unmarked' && outcome.success != null) return false;
       if (state.filterTag && (!outcome.tags || outcome.tags.indexOf(state.filterTag) === -1)) return false;
+      if (state.filterTask === '__none__' && outcome.task_id) return false;
+      if (state.filterTask && state.filterTask !== '__none__' && outcome.task_id !== state.filterTask) return false;
       return true;
     });
   }
 
+  function sessionListCost(s) {
+    if (s.measured === false) return 'unmeasured';
+    var subCount = Number(s.subagents && s.subagents.started) || 0;
+    if (subCount && s.cost_with_subagent_estimate_fmt) return s.cost_with_subagent_estimate_fmt;
+    return s.estimated_cost_fmt || formatCost(s.estimated_cost);
+  }
+
   function renderSessionList(sessions) {
     fillFilterTag(sessions);
+    fillFilterTask(sessions);
     var filtered = filterSessions(sessions);
     var newestFirst = filtered.slice().reverse();
+    if (!newestFirst.length) {
+      el.sessionList.innerHTML = '<li class="session-empty-filter">No sessions match these filters.</li>';
+      return filtered;
+    }
     el.sessionList.innerHTML = newestFirst.map(function (s) {
       var selected = s.session_id === state.selectedId ? ' selected' : '';
       var models = (s.models || []).join(', ') || '—';
@@ -1266,17 +1555,18 @@
       var wasteLabel = waste === 1 ? '1 waste signal' : waste + ' waste signals';
       var subCount = Number(s.subagents && s.subagents.started) || 0;
       var subLabel = subCount === 1 ? '1 subagent' : subCount + ' subagents';
+      var tokenLabel = s.measured === false ? 'unmeasured' : formatCompactTokens(s.input_tokens) + ' parent in';
       return '<li><button type="button" class="session-item' + selected +
         '" data-session-id="' + escapeHtml(s.session_id) + '">' +
         '<div class="session-row">' +
         '<div class="session-id">' + escapeHtml(shortId(s.session_id)) + '</div>' +
-        '<div class="session-cost">' + escapeHtml(s.measured === false ? 'unmeasured' : (s.estimated_cost_fmt || formatCost(s.estimated_cost))) + '</div>' +
+        '<div class="session-cost">' + escapeHtml(sessionListCost(s)) + '</div>' +
         '</div>' +
         '<div class="session-meta">' +
         outcomePill(s.outcome) +
         '<span class="waste-pill' + (waste ? '' : ' none') + '">' + escapeHtml(waste ? wasteLabel : 'No waste') + '</span>' +
         (subCount ? '<span class="subagent-pill">' + escapeHtml(subLabel) + '</span>' : '') +
-        '<span ' + (s.measured === false ? '' : tokenTip(s.input_tokens)) + '>' + escapeHtml(s.measured === false ? 'unmeasured' : formatCompactTokens(s.input_tokens) + ' in') + '</span>' +
+        '<span ' + (s.measured === false ? '' : tokenTip(s.input_tokens)) + '>' + escapeHtml(tokenLabel) + '</span>' +
         '<span>' + escapeHtml(String(s.total_tool_calls || 0)) + ' tools</span>' +
         '</div>' +
         '<div class="session-sub">' +
@@ -1285,6 +1575,7 @@
         escapeHtml(models) + (s.measured === false ? ' · tokens unmeasured' : ' · cache ' + escapeHtml(formatPct(s.cache_read_share_pct))) +
         '</div></button></li>';
     }).join('');
+    return filtered;
   }
 
   function renderExploration(exploration) {
@@ -1388,21 +1679,32 @@
     var outcome = (summary && summary.outcome) || {};
     var isApproved = outcome.success === true;
     var isFailed = outcome.success === false;
+    var isUnmarked = !isApproved && !isFailed;
     var sid = escapeHtml(detail.session_id);
-    var html = '<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">';
-    html += '<span style="font-size:12px;color:var(--text-muted)">Status:</span> ';
-    html += '<button type="button" class="approve-btn' + (isApproved ? ' approved' : '') +
-      '" data-approve-id="' + sid + '" data-approve-value="true" title="Mark as approved / passed">' +
-      (isApproved ? 'Approved' : 'Approve') + '</button>';
-    html += '<button type="button" class="approve-btn' + (isFailed ? ' approved" style="background:var(--danger-soft);border-color:var(--danger);color:var(--danger)' : '') +
+    var html = '<div class="toolbar-group"><span class="toolbar-label">Status</span>';
+    html += '<div class="status-seg" role="group" aria-label="Session status">';
+    html += '<button type="button" class="approve-btn' + (isApproved ? ' pass-on approved' : '') +
+      '" data-approve-id="' + sid + '" data-approve-value="true" title="Mark as passed">' +
+      'Pass</button>';
+    html += '<button type="button" class="approve-btn' + (isFailed ? ' fail-on' : '') +
       '" data-approve-id="' + sid + '" data-approve-value="false" title="Mark as failed">' +
-      (isFailed ? 'Failed' : 'Fail') + '</button>';
-    if (isApproved || isFailed) {
-      html += '<button type="button" class="approve-btn" data-approve-id="' + sid +
-        '" data-approve-value="clear" title="Remove approval status">Clear</button>';
-    }
-    html += '</div>';
+      'Fail</button>';
+    html += '<button type="button" class="approve-btn' + (isUnmarked ? ' clear-on' : '') +
+      '" data-approve-id="' + sid + '" data-approve-value="clear" title="Clear approval status">Clear</button>';
+    html += '</div></div>';
     return html;
+  }
+
+  function renderTaskControl(detail, summary) {
+    if (!isMutationAllowed()) return '';
+    var outcome = (summary && summary.outcome) || {};
+    var sid = escapeHtml(detail.session_id);
+    return '<div class="toolbar-group task-field" data-task-session="' + sid + '">' +
+      '<span class="toolbar-label">Task</span>' +
+      '<input type="text" id="taskInput" placeholder="Task id…" maxlength="64" value="' +
+      escapeHtml(outcome.task_id || '') + '" />' +
+      '<button type="button" id="taskSaveBtn" data-task-save-session="' + sid + '">Save</button>' +
+      '</div>';
   }
 
   function renderTagControl(detail, summary) {
@@ -1410,7 +1712,8 @@
     var outcome = (summary && summary.outcome) || {};
     var tags = outcome.tags || [];
     var sid = escapeHtml(detail.session_id);
-    var html = '<div class="tag-input-row" data-tag-session="' + sid + '">';
+    var html = '<div class="toolbar-group tag-input-row" data-tag-session="' + sid + '">';
+    html += '<span class="toolbar-label">Tags</span>';
     for (var i = 0; i < tags.length; i++) {
       html += '<span class="tag-pill">' + escapeHtml(tags[i]) +
         ' <span class="tag-remove" data-tag-remove="' + escapeHtml(tags[i]) +
@@ -1422,13 +1725,101 @@
     return html;
   }
 
+  function renderSessionToolbar(detail, summary) {
+    var controls = renderApproveControl(detail, summary) +
+      renderTaskControl(detail, summary) +
+      renderTagControl(detail, summary);
+    var copy = '<div class="toolbar-group"><button type="button" id="sessionOptimizeBtn" data-session-id="' +
+      escapeHtml(detail.session_id) +
+      '" title="Copy an optimization prompt scoped to this session">Copy session optimize prompt</button></div>';
+    if (!controls) {
+      return '<div class="session-toolbar">' + copy + '</div>';
+    }
+    return '<div class="session-toolbar">' + controls + copy + '</div>';
+  }
+
+  function spendScopeBadge(kind) {
+    if (kind === 'estimate') return '<span class="spend-scope estimate">estimate</span>';
+    if (kind === 'mixed') return '<span class="spend-scope mixed">measured + estimate</span>';
+    return '<span class="spend-scope measured">measured</span>';
+  }
+
+  function renderSpendSummary(detail) {
+    var spend = sessionSpend(detail);
+    var metrics = detail.metrics || {};
+    var source = turnSourceLabel(detail.turn_source);
+    var totalKind = !spend.parentMeasured ? 'unmeasured' : (spend.estimated ? (spend.hasSub ? 'mixed' : 'estimate') : 'measured');
+    var note = 'These figures are the parent agent only. This session did not launch subagents.';
+    var parentCost = spend.parentMeasured ? formatCost(spend.parentCost) : 'unmeasured';
+    var parentTokens = spend.parentMeasured
+      ? formatCompactTokens(spend.parentTokens)
+      : 'unmeasured';
+    var subCost = !spend.hasSub
+      ? '—'
+      : (spend.subCost || spend.subTokens
+        ? formatSpendCost(spend.subCost, spend.estimated)
+        : (spend.unavailable ? 'unavailable' : '—'));
+    var subTokens = !spend.hasSub
+      ? '—'
+      : (spend.subTokens
+        ? formatSpendTokens(spend.subTokens, spend.estimated)
+        : (spend.unavailable ? 'unavailable' : '—'));
+    var html = '<div class="spend-hero">' +
+      '<div class="stat"><div class="stat-label">Session cost</div><div class="stat-value">' +
+      escapeHtml(spend.parentMeasured ? formatSpendCost(spend.totalCost, spend.estimated) : 'unmeasured') +
+      '</div></div>' +
+      '<div class="stat"><div class="stat-label">Session tokens</div><div class="stat-value" ' +
+      (spend.parentMeasured ? tokenTip(spend.totalTokens) : '') + '>' +
+      escapeHtml(spend.parentMeasured ? formatSpendTokens(spend.totalTokens, spend.estimated) : 'unmeasured') +
+      '</div></div></div>' +
+      '<p class="spend-note">' + escapeHtml(spend.hasSub
+        ? 'Session total = parent agent + subagents. Parent tokens are measured. Subagent tokens are estimated when Cursor does not report them.'
+        : note) + ' ' +
+      (totalKind === 'unmeasured' ? '' : spendScopeBadge(totalKind === 'mixed' ? 'mixed' : totalKind === 'estimate' ? 'estimate' : 'measured')) +
+      '</p>' +
+      '<div style="overflow:auto"><table class="data spend-table"><thead><tr>' +
+      '<th>Actor</th><th class="num">Cost</th><th class="num">Tokens</th><th class="num">Input</th><th class="num">Output</th><th>Source</th>' +
+      '</tr></thead><tbody>' +
+      '<tr><td>Parent agent</td>' +
+      '<td class="num mono">' + escapeHtml(parentCost) + '</td>' +
+      '<td class="num mono" ' + (spend.parentMeasured ? tokenTip(spend.parentTokens) : '') + '>' + escapeHtml(parentTokens) + '</td>' +
+      '<td class="num mono" ' + (spend.parentMeasured ? tokenTip(spend.parentIn) : '') + '>' +
+      escapeHtml(spend.parentMeasured ? formatCompactTokens(spend.parentIn) : 'unmeasured') + '</td>' +
+      '<td class="num mono" ' + (spend.parentMeasured ? tokenTip(spend.parentOut) : '') + '>' +
+      escapeHtml(spend.parentMeasured ? formatCompactTokens(spend.parentOut) : 'unmeasured') + '</td>' +
+      '<td>' + spendScopeBadge('measured') + '</td></tr>';
+    if (spend.hasSub) {
+      html += '<tr><td>Subagents</td>' +
+        '<td class="num mono">' + escapeHtml(subCost) + '</td>' +
+        '<td class="num mono" ' + (spend.subTokens ? tokenTip(spend.subTokens) : '') + '>' + escapeHtml(subTokens) + '</td>' +
+        '<td class="num mono" ' + (spend.subIn ? tokenTip(spend.subIn) : '') + '>' +
+        escapeHtml(spend.subIn ? formatSpendTokens(spend.subIn, spend.estimated) : subTokens) + '</td>' +
+        '<td class="num mono" ' + (spend.subOut ? tokenTip(spend.subOut) : '') + '>' +
+        escapeHtml(spend.subOut ? formatSpendTokens(spend.subOut, spend.estimated) : (spend.subTokens ? formatCompactTokens(0) : subTokens)) + '</td>' +
+        '<td>' + spendScopeBadge(spend.estimated ? 'estimate' : 'measured') +
+        (spend.unavailable ? ' · ' + escapeHtml(String(spend.unavailable)) + ' unavailable' : '') +
+        '</td></tr>';
+    }
+    html += '</tbody></table></div>';
+    if (spend.hasSub && detail.subagents && detail.subagents.cost_estimate && detail.subagents.cost_estimate.available) {
+      html += '<p class="spend-note">Subagent cost estimate ' +
+        escapeHtml(detail.subagents.cost_estimate.estimated_cost_fmt || formatSpendCost(spend.subCost, true)) +
+        (detail.cost_with_subagent_estimate_fmt
+          ? ' · cost with estimate ' + escapeHtml(detail.cost_with_subagent_estimate_fmt)
+          : '') +
+        '.</p>';
+    }
+    html += '<div class="token-detail">Parent input tokens: ' + formatTokenSummaryHtml(metrics) +
+      (source ? ' · ' + escapeHtml(source) : '') +
+      ' · ' + escapeHtml(String(detail.total_llm_turns || 0)) + ' turns</div>';
+    return html;
+  }
+
   function renderSessionDetail(detail, summary) {
     if (!detail) {
       el.sessionDetail.innerHTML = '<div class="panel"><div class="panel-body status-line">Select a session</div></div>';
       return;
     }
-    var metrics = detail.metrics || {};
-    var source = turnSourceLabel(detail.turn_source);
     var header =
       '<div class="panel"><div class="panel-body">' +
       '<div class="section-title">Selected session</div>' +
@@ -1443,32 +1834,15 @@
         ? ' · ' + escapeHtml(String(detail.subagents.started || 0)) + ' subagent' + ((detail.subagents.started || 0) === 1 ? '' : 's')
         : '') +
       '</div>' +
-      '<div class="stat-row">' +
-      '<div class="stat"><div class="stat-label">Estimated cost</div><div class="stat-value">' +
-      escapeHtml(detail.measured === false ? 'unmeasured' : (detail.estimated_cost_fmt || formatCost(detail.estimated_cost))) + '</div></div>' +
-      subagentEstimateStatHtml(detail) +
-      '<div class="stat"><div class="stat-label">Input tokens</div><div class="stat-value" ' +
-      (detail.measured === false ? '' : tokenTip(metrics.input_tokens)) + '>' +
-      escapeHtml(detail.measured === false ? 'unmeasured' : formatCompactTokens(metrics.input_tokens)) + '</div></div>' +
-      '<div class="stat"><div class="stat-label">Turns</div><div class="stat-value">' +
-      escapeHtml(String(detail.total_llm_turns || 0)) + '</div></div>' +
-      '</div>' +
-      '<div class="token-detail">' + formatTokenSummaryHtml(metrics) +
-      (source ? ' · ' + escapeHtml(source) : '') +
-      '</div>' +
+      renderSpendSummary(detail) +
       '<div class="session-sub">' + escapeHtml(outcomeText(summary && summary.outcome)) + '</div>' +
-      renderApproveControl(detail, summary) +
-      renderTagControl(detail, summary) +
-      '<div class="session-actions">' +
-      '<button type="button" id="sessionOptimizeBtn" data-session-id="' +
-      escapeHtml(detail.session_id) +
-      '" title="Copy an optimization prompt scoped to this session">Copy session optimize prompt</button>' +
-      '</div></div></div>';
+      renderSessionToolbar(detail, summary) +
+      '</div></div>';
 
     el.sessionDetail.innerHTML =
       header +
-      renderWaste(detail.waste_signals || []) +
       renderSubagents(detail) +
+      renderWaste(detail.waste_signals || []) +
       renderTurns(detail) +
       renderExploration(detail.exploration || {}) +
       renderToolBreakdown(detail.tools || {}) +
@@ -1485,7 +1859,7 @@
       '<td class="mono">' + formatImpact(actor.impact) + '</td>';
   }
 
-  function renderActorWasteDetail(label, actor) {
+  function actorWasteItems(actor) {
     actor = actor || {};
     var signals = actor.waste_signals || [];
     var repeated = (actor.hottest_files || []).filter(function (file) {
@@ -1494,7 +1868,6 @@
     var noisy = (actor.verbose_shell || []).filter(function (shell) {
       return (shell.max_output_chars || 0) >= 5000;
     });
-    if (!signals.length && !repeated.length && !noisy.length) return '';
     var items = [];
     if (actor.exploration && actor.exploration.before_first_write) {
       items.push('Read/Grep before first Write: ' + actor.exploration.before_first_write);
@@ -1508,60 +1881,117 @@
     signals.forEach(function (signal) {
       items.push('[' + (signal.severity || 'medium') + '] ' + (signal.message || signal.type || ''));
     });
+    return items;
+  }
+
+  function renderActorWasteDetail(label, actor) {
+    var items = actorWasteItems(actor);
+    if (!items.length) return '';
     return '<div class="subagent-detail"><h4>' + escapeHtml(label) + '</h4><ul>' +
       items.map(function (item) { return '<li>' + escapeHtml(item) + '</li>'; }).join('') +
       '</ul></div>';
+  }
+
+  function actorCostLabel(actor, isParent, detail) {
+    if (isParent) {
+      return detail.measured === false ? 'unmeasured' : (detail.estimated_cost_fmt || formatCost(detail.estimated_cost));
+    }
+    var est = actor && actor.cost_estimate;
+    if (est && est.available) return est.estimated_cost_fmt || formatSpendCost(est.estimated_cost, est.estimated);
+    if (est && est.measured === false) return 'unavailable';
+    return '—';
+  }
+
+  function actorTokenLabel(actor, isParent, detail) {
+    if (isParent) {
+      if (detail.measured === false) return 'unmeasured';
+      var metrics = detail.metrics || {};
+      return formatCompactTokens((Number(metrics.input_tokens) || 0) + (Number(metrics.output_tokens) || 0));
+    }
+    var est = actor && actor.cost_estimate;
+    if (est && est.available) {
+      return formatSpendTokens((Number(est.input_tokens) || 0) + (Number(est.output_tokens) || 0), est.estimated);
+    }
+    return '—';
+  }
+
+  function renderActorCard(opts) {
+    var key = opts.key;
+    var open = Boolean(state.openActors[key]);
+    var items = actorWasteItems(opts.actor);
+    var wasteCount = ((opts.actor && opts.actor.waste_signals) || []).length;
+    var task = opts.task || (opts.isParent ? 'Parent work' : 'No task recorded');
+    var body = '';
+    if (open) {
+      body = '<div class="actor-body">' +
+        '<div class="session-sub">' +
+        escapeHtml(String((opts.actor && opts.actor.tool_calls) || 0)) + ' tools · ' +
+        'Re-reads ' + escapeHtml(String((opts.actor && opts.actor.repeated_read_files) || 0)) + ' · ' +
+        escapeHtml(String((opts.actor && opts.actor.grep_count) || 0)) + ' greps · ' +
+        escapeHtml(String(wasteCount)) + ' waste · ' +
+        formatImpact(opts.actor && opts.actor.impact) +
+        (opts.status ? ' · ' + escapeHtml(opts.status) : '') +
+        '</div>' +
+        (items.length
+          ? '<ul>' + items.map(function (item) { return '<li>' + escapeHtml(item) + '</li>'; }).join('') + '</ul>'
+          : '<div class="status-line">No waste details for this actor.</div>') +
+        '</div>';
+    }
+    return '<div class="actor-card">' +
+      '<button type="button" class="actor-toggle" data-actor-toggle="' + escapeHtml(key) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+      '<div><div class="actor-name">' + escapeHtml(opts.name) + '</div>' +
+      '<span class="actor-task" title="' + escapeHtml(task) + '">' + escapeHtml(task) + '</span></div>' +
+      '<div class="actor-metric">' + escapeHtml(String((opts.actor && opts.actor.tool_calls) || 0)) + ' tools</div>' +
+      '<div class="actor-metric">' + escapeHtml(opts.cost) + '</div>' +
+      '<div class="actor-metric">' + escapeHtml(opts.tokens) + '</div>' +
+      '</button>' + body + '</div>';
   }
 
   function renderSubagents(detail) {
     var sub = detail.subagents || {};
     var children = sub.children || [];
     if (!sub.started && !sub.stopped && !children.length) return '';
-    var rows = '';
+    var visible = state.showAllSubagents ? children : children.slice(0, 4);
+    var cards = '';
     if (sub.parent) {
-      rows += '<tr>' +
-        '<td>parent</td>' +
-        '<td>parent</td>' +
-        actorWasteCells(sub.parent) +
-        '<td>—</td>' +
-        '<td>Parent work</td>' +
-        '</tr>';
+      cards += renderActorCard({
+        key: 'parent',
+        name: 'Parent agent',
+        task: 'Parent work',
+        actor: sub.parent,
+        isParent: true,
+        cost: actorCostLabel(sub.parent, true, detail),
+        tokens: actorTokenLabel(sub.parent, true, detail),
+      });
     }
-    rows += children.map(function (child) {
-      return '<tr>' +
-        '<td class="mono">' + escapeHtml(shortId(child.id)) + '</td>' +
-        '<td>' + escapeHtml(child.type || '—') + '</td>' +
-        actorWasteCells(child) +
-        '<td>' + escapeHtml(child.status || (child.stopped ? 'stopped' : child.started ? 'started' : '—')) + '</td>' +
-        '<td>' + escapeHtml(child.task || '—') + '</td>' +
-        '</tr>';
-    }).join('');
-    var details = '';
-    if (sub.parent) details += renderActorWasteDetail('Parent', sub.parent);
-    children.forEach(function (child) {
-      details += renderActorWasteDetail((child.type || 'subagent') + ' ' + shortId(child.id), child);
+    visible.forEach(function (child) {
+      cards += renderActorCard({
+        key: 'child:' + child.id,
+        name: (child.type || 'subagent') + ' · ' + shortId(child.id),
+        task: child.task || '',
+        actor: child,
+        status: child.status || (child.stopped ? 'stopped' : child.started ? 'started' : ''),
+        cost: actorCostLabel(child, false, detail),
+        tokens: actorTokenLabel(child, false, detail),
+      });
     });
     var summary = (sub.parent_tool_calls || 0) + ' parent tools · ' +
-      (sub.subagent_tool_calls || 0) + ' subagent tools';
+      (sub.subagent_tool_calls || 0) + ' subagent tools · ' +
+      children.length + ' subagent' + (children.length === 1 ? '' : 's');
+    var more = '';
+    if (children.length > 4) {
+      more = '<button type="button" class="actor-more" data-subagent-more="1">' +
+        (state.showAllSubagents ? 'Show fewer subagents' : 'Show all ' + children.length + ' subagents') +
+        '</button>';
+    }
     return '<div class="panel"><div class="panel-header">Subagents</div><div class="panel-body">' +
       '<div class="session-sub" style="margin-bottom:10px">' + escapeHtml(summary) +
       (sub.unmeasured ? ' · ' + escapeHtml(String(sub.unmeasured)) + ' without token counts from Cursor' : '') +
-      (sub.cost_estimate && sub.cost_estimate.available
-        ? ' · subagent cost estimate ' + escapeHtml(sub.cost_estimate.estimated_cost_fmt) +
-          (detail.cost_with_subagent_estimate_fmt
-            ? ' · cost with estimate ' + escapeHtml(detail.cost_with_subagent_estimate_fmt)
-            : '')
-        : '') +
-      '. Session waste above includes every actor. This table splits the same signals by parent and subagent.' +
-      (sub.cost_estimate && sub.cost_estimate.note && (sub.cost_estimate.available || sub.cost_estimate.children_unavailable)
-        ? ' ' + escapeHtml(sub.cost_estimate.note)
-        : '') +
+      '. Open a row for re-reads, grep volume, noisy shell output, and waste. Subagent cost is an estimate when Cursor omitted token counts.' +
       '</div>' +
-      (rows
-        ? '<div style="overflow:auto"><table class="data"><thead><tr><th>Id</th><th>Type</th><th>Tools</th><th>Re-reads</th><th>Grep</th><th>Waste</th><th>Est. impact</th><th>Status</th><th>Task</th></tr></thead><tbody>' +
-          rows + '</tbody></table></div>'
-        : '') +
-      details +
+      '<div class="actor-head-row"><span>Actor</span><span>Tools</span><span>Cost</span><span>Tokens</span></div>' +
+      '<div class="actor-list">' + cards + '</div>' +
+      more +
       '</div></div>';
   }
 
@@ -2215,10 +2645,20 @@
     el.mainContent.classList.remove('hidden');
 
     renderKpis(data.overview || {});
-    renderSessionList(data.sessions || []);
+    var filtered = renderSessionList(data.sessions || []) || [];
+    if (filtered.length && !filtered.some(function (s) { return s.session_id === state.selectedId; })) {
+      state.selectedId = filtered[filtered.length - 1].session_id;
+      state.openActors = {};
+      state.showAllSubagents = false;
+      renderSessionList(data.sessions || []);
+    }
     var detail = data.details[state.selectedId];
     var summary = (data.sessions || []).find(function (s) { return s.session_id === state.selectedId; });
-    renderSessionDetail(detail, summary);
+    if (!filtered.length) {
+      renderSessionDetail(null, null);
+    } else {
+      renderSessionDetail(detail, summary);
+    }
     renderCompare();
     renderAdvise();
     renderOptimize();
@@ -2276,6 +2716,8 @@
     var btn = ev.target.closest('[data-session-id]');
     if (!btn) return;
     state.selectedId = btn.getAttribute('data-session-id');
+    state.openActors = {};
+    state.showAllSubagents = false;
     render();
   });
   el.sessionDetail.addEventListener('click', function (ev) {
@@ -2311,6 +2753,24 @@
       }
       return;
     }
+    var taskBtn = ev.target.closest('[data-task-save-session]');
+    if (taskBtn) {
+      var taskInput = document.getElementById('taskInput');
+      saveSessionTask(taskBtn.getAttribute('data-task-save-session'), taskInput ? taskInput.value.trim() : '');
+      return;
+    }
+    var actorBtn = ev.target.closest('[data-actor-toggle]');
+    if (actorBtn) {
+      var actorKey = actorBtn.getAttribute('data-actor-toggle');
+      state.openActors[actorKey] = !state.openActors[actorKey];
+      render();
+      return;
+    }
+    var moreBtn = ev.target.closest('[data-subagent-more]');
+    if (moreBtn) {
+      state.showAllSubagents = !state.showAllSubagents;
+      render();
+    }
   });
   el.compareA.addEventListener('change', renderCompare);
   el.compareB.addEventListener('change', renderCompare);
@@ -2334,6 +2794,10 @@
       var addBtn = document.getElementById('tagAddBtn');
       if (addBtn) addBtn.click();
     }
+    if (ev.key === 'Enter' && ev.target.id === 'taskInput') {
+      var saveBtn = document.getElementById('taskSaveBtn');
+      if (saveBtn) saveBtn.click();
+    }
   });
   el.filterStatus.addEventListener('change', function () {
     state.filterStatus = el.filterStatus.value;
@@ -2341,6 +2805,10 @@
   });
   el.filterTag.addEventListener('change', function () {
     state.filterTag = el.filterTag.value;
+    render();
+  });
+  el.filterTask.addEventListener('change', function () {
+    state.filterTask = el.filterTask.value;
     render();
   });
 

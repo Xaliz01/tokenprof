@@ -169,6 +169,11 @@ describe('tokenprof ui', () => {
     assert.match(res.body, /Subagent cost estimate/);
     assert.match(res.body, /function renderActorWasteDetail/);
     assert.match(res.body, /Re-reads/);
+    assert.match(res.body, /id="filterTask"/);
+    assert.match(res.body, /All tasks/);
+    assert.match(res.body, /Session cost/);
+    assert.match(res.body, /Parent agent/);
+    assert.match(res.body, /Parent input tokens/);
     assert.match(res.body, /Parent tool calls/);
     assert.match(res.body, /Subagent tool calls/);
     assert.match(res.body, /Subagents started/);
@@ -730,6 +735,8 @@ describe('tokenprof ui — --redact blocks mutations', () => {
     assert.match(res.body, /tagInput/);
     assert.match(res.body, /filterStatus/);
     assert.match(res.body, /filterTag/);
+    assert.match(res.body, /filterTask/);
+    assert.match(res.body, /taskInput/);
     assert.match(res.body, /isMutationAllowed/);
     assert.match(res.body, /tag-pill/);
     assert.match(res.body, /approve-btn/);
