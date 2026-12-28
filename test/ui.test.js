@@ -164,6 +164,9 @@ describe('tokenprof ui', () => {
     assert.match(res.body, /advise_by_session/);
     assert.match(res.body, /function renderTurns/);
     assert.match(res.body, /function renderSubagents/);
+    assert.match(res.body, /function compareEstimateRows/);
+    assert.match(res.body, /function metric\(/);
+    assert.match(res.body, /Subagent cost estimate/);
     assert.match(res.body, /function renderActorWasteDetail/);
     assert.match(res.body, /Re-reads/);
     assert.match(res.body, /Parent tool calls/);
