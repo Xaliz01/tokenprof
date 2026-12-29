@@ -127,7 +127,7 @@ npm test -- packages/...    2     15000 (14.6KB)     est. ~Nx / est. ~$Y
 
 Side-by-side A/B benchmark with exact deltas and % changes (cost, tokens, tool counts, parent vs subagent tool calls, subagents started, exploration-before-write, largest shell output, duration). Compare the parent session ids; a subagent conversation id resolves to its parent. When either session used subagents, compare also lists waste by parent and by each child.
 
-`Estimated cost (USD)` stays the measured parent cost. Cursor still omits subagent token counts, so compare adds **Subagent cost estimate (USD)** and **Cost with subagent estimate (USD)**. Those rows are marked `est.` and the output states that they are estimates, not billed cost. The same estimator runs on A and B: child transcript text plus recorded tool-output sizes, about 4 characters per token, each turn replaying the growing context, priced as uncached input because cache is unknown. Use the estimate rows to compare two runs that launched subagents. Do not treat them as the invoice.
+`Estimated cost (USD)` stays the measured parent cost. Cursor still omits subagent token counts, so compare adds **Subagent cost estimate (USD)** and **Cost with subagent estimate (USD)**. Those rows are marked `est.` and the output states that they are estimates, not billed cost. The same estimator runs on A and B: child transcript text plus recorded tool-output sizes, about 4 characters per token, each turn replaying the growing context. The first turn is priced as uncached input; later turns price the previous prompt as cache read and only the new tokens as uncached. Use the estimate rows to compare two runs that launched subagents. Do not treat them as the invoice.
 
 `--require-success` refuses the comparison unless both sessions are marked successful. `--task <id>` also requires both sessions to carry that task id, so a cheaper failed run is not treated as a win.
 
@@ -331,7 +331,7 @@ src/
 
 ## Model pricing
 
-Stop events capture `input_tokens`, `output_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens`. Estimated cost uses a built-in, extensible table covering Claude, GPT, Gemini, and Grok families, with a conservative fallback for unknown models.
+Stop events capture `input_tokens`, `output_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens`. Estimated cost uses a built-in, extensible table covering current Cursor / Grok Build list prices for Grok, Composer, Claude, GPT, and Gemini, with a conservative fallback for unknown models. Grok 4.7 is $2 / $0.50 / $6 per million input / cache-read / output tokens at standard speed.
 
 When `input_tokens >= cache_read_input_tokens` (Cursor stop-hook style), `input_tokens` is treated as **inclusive** of cache-read/write so uncached input is `max(0, input - cache_read - cache_write)`. That keeps cost and cache-hit rate accurate for already-recorded `.tokenprof/sessions.jsonl` files as well as new sessions.
 

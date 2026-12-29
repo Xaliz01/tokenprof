@@ -849,6 +849,7 @@ function summarizeSubagents(session) {
         child.started = true;
         if (event.subagent_type) child.type = event.subagent_type;
         if (event.task) child.task = event.task;
+        if (event.model) child.model = event.model;
         if (event.ts) child.started_at = event.ts;
       }
     }
@@ -860,6 +861,7 @@ function summarizeSubagents(session) {
         child.stopped = true;
         if (event.subagent_type) child.type = event.subagent_type;
         if (event.task) child.task = event.task;
+        if (event.model) child.model = event.model;
         if (event.status) child.status = event.status;
         if (event.duration_ms != null) child.duration_ms = Number(event.duration_ms) || 0;
         if (event.child_conversation_id) child.conversation_id = event.child_conversation_id;

@@ -36,7 +36,7 @@ describe('stale version warnings', () => {
     assert.match(warning, /1\.13\.0 is older than the published 1\.14\.0/);
     assert.match(warning, new RegExp(UPDATE_COMMAND.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.equal(publishedStaleWarning('1.14.0', '1.14.0'), null);
-    assert.equal(publishedStaleWarning('1.15.0', '1.14.0'), null);
+    assert.equal(publishedStaleWarning('1.15.1', '1.14.0'), null);
   });
 
   it('warns on a user-facing command when the CLI is older than npm', () => {

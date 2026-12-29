@@ -131,6 +131,15 @@ describe('subagent cost estimate', () => {
     const input = turn1In + turn2In;
     const output = turn1Out + turn2Out;
     const expected = estimateCost(
+      {
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_input_tokens: turn1In,
+        cache_creation_input_tokens: 0,
+      },
+      'claude-sonnet-4'
+    );
+    const uncached = estimateCost(
       { input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
       'claude-sonnet-4'
     );
@@ -141,9 +150,12 @@ describe('subagent cost estimate', () => {
     assert.equal(estimate.available, true);
     assert.equal(estimate.input_tokens, input);
     assert.equal(estimate.output_tokens, output);
+    assert.equal(estimate.cache_read_input_tokens, turn1In);
     assert.equal(estimate.estimated_cost, expected);
+    assert.ok(estimate.estimated_cost < uncached, 'replayed context must not be priced as uncached input');
     assert.match(estimate.estimated_cost_fmt, /^est\. /);
     assert.match(estimate.note, /Estimate only/);
+    assert.match(estimate.note, /cache read/);
     assert.match(estimate.note, /not billed cost/);
     assert.equal(child.cost_estimate.transcript_found, true);
     assert.equal(analysis.cost_with_subagent_estimate, analysis.estimated_cost + expected);
