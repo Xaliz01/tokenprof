@@ -268,6 +268,11 @@ function formatOffenderLine(o) {
     else if (fileKind === 'contract') action = 'Grep/jq/offset; confirm before ignore';
     else if (fileKind === 'docs') action = 'prefer offset reads';
     else if (fileKind === 'source') action = 'split only after confirmation';
+    else if (fileKind === 'test' || fileKind === 'mock' || fileKind === 'integration') {
+      action = 'test/mock/integration; split only if needed after confirmation';
+    } else if (fileKind === 'orm-unknown') {
+      action = 'confirm before ignore';
+    }
     return `- **Re-read file** \`${o.path}\` — ${o.reads} reads across ${o.sessions} session(s)${formatImpactSuffix(o.impact)} [${fileKind}; ${action}]`;
   }
   if (o.kind === 'shell') {

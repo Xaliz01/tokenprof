@@ -305,6 +305,9 @@ function createUiServer(options = {}) {
             for (const entry of payload.details.instructions.alwaysApply?.paths || []) {
               redactor.redactPath(entry);
             }
+            for (const entry of payload.details.instructions.globRules?.paths || []) {
+              redactor.redactPath(entry);
+            }
             payload = redactAuditResult(payload, redactor);
             payload.redact = true;
           }

@@ -1263,7 +1263,11 @@ function experimentForHotFiles(hotFiles) {
   }
   if (kinds.has('source')) {
     parts.push('Re-read source only after it changed. Split only named source files after confirmation.');
-  } else {
+  }
+  if ([...kinds].some((kind) => kind === 'test' || kind === 'mock' || kind === 'integration')) {
+    parts.push('Treat tests, mocks, and integration files separately from production source.');
+  }
+  if (!kinds.has('source') && ![...kinds].some((kind) => kind === 'test' || kind === 'mock' || kind === 'integration')) {
     parts.push('Re-read a file only after it changed or when a different region is needed.');
   }
   parts.push('Do not chase an audit score.');

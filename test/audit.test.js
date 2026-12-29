@@ -779,15 +779,17 @@ describe('audit — safer brief', () => {
     writeFile(dir, 'openapi.json', 'x'.repeat(60 * 1024));
     writeFile(dir, 'api.schema.json', generateLines(900) + '\n' + 'x'.repeat(60 * 1024));
     const result = runAudit(dir);
-    assert.ok(result.findings.some((f) => f.title.includes('contract') || f.title.includes('schema')));
+    assert.ok(!result.findings.some((f) => (f.severity === 'high' || f.severity === 'medium') && /contract|schema/i.test(f.title)));
     assert.ok(!result.suggested_cursorignore.includes('openapi.json'));
     assert.ok(!result.suggested_cursorignore.includes('api.schema.json'));
     assert.ok(result.suggested_contracts.includes('openapi.json'));
     const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('## Contracts and schemas'));
     assert.ok(prompt.includes('openapi.json'));
     assert.ok(/Grep|jq|offset/i.test(prompt));
     assert.ok(/human confirms/i.test(prompt));
     assert.ok(!/Split large files into focused modules/.test(prompt));
+    assert.ok(!/Large contract\/schema files/.test(prompt));
   });
 
   it('sends ORM metadata to ignore advice, never split', () => {
@@ -887,6 +889,8 @@ describe('audit — safer brief', () => {
     const finding = result.findings.find((f) => /Cursor rules/.test(f.title));
     assert.ok(finding);
     assert.ok(finding.message.includes('.cursor/rules/workflow.mdc'));
+    assert.ok(/already document test\/build\/lint/.test(finding.message));
+    assert.ok(!/Check those rules for test\/build\/lint coverage before adding/.test(finding.message));
     assert.ok(/Do not add a new AGENTS.md/.test(finding.suggestion));
   });
 
@@ -939,7 +943,12 @@ describe('audit — safer brief', () => {
     assert.equal(classifyAuditPath('openapi.json'), 'contract');
     assert.equal(classifyAuditPath('foo.schema.json'), 'contract');
     assert.equal(classifyAuditPath('migrations/meta/0000_snapshot.json'), 'orm-meta');
+    assert.equal(classifyAuditPath('migrations/meta/_journal.json'), 'orm-meta');
+    assert.equal(classifyAuditPath('migrations/meta/_column-comments.json'), 'orm-unknown');
     assert.equal(classifyAuditPath('src/app.js'), 'source');
+    assert.equal(classifyAuditPath('src/app.spec.ts'), 'test');
+    assert.equal(classifyAuditPath('src/app.mock.ts'), 'mock');
+    assert.equal(classifyAuditPath('tests/integ/flow.ts'), 'integration');
   });
 
   it('reproduces a Gemini-like brief without unsafe split advice', () => {
@@ -975,11 +984,113 @@ describe('audit — safer brief', () => {
     assert.ok(prompt.includes('pnpm-lock.yaml'));
     assert.ok(prompt.includes('openapi.json'));
     assert.ok(prompt.includes('organization-page.schema.json'));
-    assert.ok(prompt.includes('0000_snapshot.json'));
-    assert.ok(!/Split only these source files if needed:[^\n]*(pnpm-lock|openapi|schema\.json|0000_snapshot)/.test(prompt));
+    assert.ok(prompt.includes('src/modules/org/migrations/meta/') || prompt.includes('0000_snapshot.json'));
+    assert.ok(!/Split only the production source files named above if needed:[^\n]*(pnpm-lock|openapi|schema\.json|0000_snapshot)/.test(prompt));
     assert.ok(!result.suggested_cursorignore.includes('openapi.json'));
     assert.ok(result.suggested_contracts.includes('openapi.json'));
     assert.ok(/Check existing Cursor rules before adding AGENTS.md/.test(prompt));
     assert.ok(!prompt.includes('.claudeignore'));
+  });
+
+  it('prints each production source path once and does not cap split lists', () => {
+    writeFile(dir, 'src/alpha.js', generateLines(900));
+    writeFile(dir, 'src/beta.js', generateLines(500));
+    const prompt = buildAuditPrompt(runAudit(dir));
+    const high = prompt.split('### Token bomb files (>800 lines)')[1].split('###')[0];
+    const warn = prompt.split('### Oversized files (400–800 lines)')[1].split('###')[0];
+    assert.equal((high.match(/src\/alpha\.js/g) || []).length, 1);
+    assert.equal((warn.match(/src\/beta\.js/g) || []).length, 1);
+    assert.ok(high.includes('src/alpha.js'));
+    assert.ok(warn.includes('src/beta.js'));
+  });
+
+  it('collapses standard migrations/meta dumps and caps generated dumps', () => {
+    for (let i = 0; i < 12; i++) {
+      writeFile(dir, `pkg/migrations/meta/${String(i).padStart(4, '0')}_snapshot.json`, generateLines(900));
+    }
+    writeFile(dir, 'pkg/migrations/meta/_journal.json', generateLines(20));
+    writeFile(dir, 'pnpm-lock.yaml', generateLines(900));
+    const result = runAudit(dir);
+    assert.ok(result.suggested_cursorignore.includes('pkg/migrations/meta/'));
+    const generated = result.findings.find((f) => f.title.includes('generated or lock'));
+    assert.ok(generated);
+    assert.ok(generated.message.includes('pkg/migrations/meta/'));
+    assert.ok(!generated.message.includes('0000_snapshot.json'));
+    const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('pkg/migrations/meta/'));
+    assert.ok((prompt.match(/0000_snapshot\.json/g) || []).length === 0);
+  });
+
+  it('keeps unknown migrations/meta files readable and names snapshots plus the journal', () => {
+    writeFile(dir, 'migrations/meta/0000_snapshot.json', generateLines(900));
+    writeFile(dir, 'migrations/meta/_journal.json', '{"entries":[]}');
+    writeFile(dir, 'migrations/meta/_column-comments.json', generateLines(500));
+    const result = runAudit(dir);
+    assert.ok(!result.suggested_cursorignore.includes('migrations/meta/'));
+    assert.ok(result.suggested_cursorignore.includes('migrations/meta/0000_snapshot.json'));
+    assert.ok(result.suggested_cursorignore.includes('migrations/meta/_journal.json'));
+    assert.ok(!result.suggested_cursorignore.includes('migrations/meta/_column-comments.json'));
+    const orm = result.findings.find((f) => /ORM|migration metadata/i.test(f.title));
+    assert.ok(orm);
+    assert.ok(orm.message.includes('_column-comments.json'));
+    const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('_column-comments.json'));
+    assert.ok(!/Split only the production source files named above[^\n]*_column-comments/.test(prompt));
+  });
+
+  it('separates tests, mocks, and integration files from production split advice', () => {
+    writeFile(dir, 'src/service.ts', generateLines(900));
+    writeFile(dir, 'src/service.spec.ts', generateLines(900));
+    writeFile(dir, 'src/service.mock.ts', generateLines(500));
+    writeFile(dir, 'tests/integ/flow.ts', generateLines(500));
+    writeFile(dir, 'src/small.spec.ts', generateLines(500));
+    const result = runAudit(dir);
+    const productionHigh = result.findings.find((f) => f.title.includes('Token bomb'));
+    const productionWarn = result.findings.find((f) => f.title === 'Oversized files (400–800 lines)');
+    const testHigh = result.findings.find((f) => f.title.includes('Large test, mock, or integration'));
+    const testWarn = result.findings.find((f) => f.title.includes('Oversized test, mock, or integration'));
+    assert.ok(productionHigh.message.includes('src/service.ts'));
+    assert.ok(!productionHigh.message.includes('service.spec.ts'));
+    assert.equal(productionWarn, undefined);
+    assert.ok(testHigh.message.includes('src/service.spec.ts'));
+    assert.ok(testWarn.message.includes('src/service.mock.ts'));
+    assert.ok(testWarn.message.includes('tests/integ/flow.ts'));
+    assert.ok(testWarn.message.includes('src/small.spec.ts'));
+    const prompt = buildAuditPrompt(result);
+    assert.ok(prompt.includes('src/service.ts'));
+    assert.ok(prompt.includes('src/service.spec.ts'));
+    assert.ok(/not production source/i.test(prompt));
+  });
+
+  it('adds an informational glob-rule size note when alwaysApply tax is ~0', () => {
+    for (let i = 0; i < 3; i++) {
+      writeFile(dir, `.cursor/rules/glob-${i}.mdc`,
+        '---\nalwaysApply: false\nglobs: src/**/*.ts\n---\n' + 'g'.repeat(2000));
+    }
+    const result = runAudit(dir);
+    assert.equal(result.fixed_context_tax.always_apply_tokens, 0);
+    assert.equal(result.fixed_context_tax.total_tokens, 0);
+    const finding = result.findings.find((f) => f.title === 'Glob-scoped rule size');
+    assert.ok(finding);
+    assert.equal(finding.severity, 'info');
+    assert.ok(finding.message.includes('not added to fixed tokens/turn') || /not added to fixed/.test(finding.message));
+    const prompt = buildAuditPrompt(result);
+    assert.ok(/glob-scoped rules: ~\d+ tokens/.test(prompt));
+    assert.ok(prompt.includes('Informational only; not included in fixed tax'));
+    const terminal = formatAuditTerminal(result);
+    assert.ok(terminal.includes('Fixed context tax: ~0 tokens/turn'));
+    assert.ok(/glob-scoped rules: ~\d+ tokens/.test(terminal));
+  });
+
+  it('does not add glob-rule tokens into a non-zero alwaysApply tax', () => {
+    writeFile(dir, '.cursor/rules/always.mdc', '---\nalwaysApply: true\n---\n' + 'a'.repeat(400));
+    writeFile(dir, '.cursor/rules/glob.mdc', '---\nalwaysApply: false\nglobs: src/**/*.ts\n---\n' + 'g'.repeat(4000));
+    const result = runAudit(dir);
+    assert.ok(result.fixed_context_tax.always_apply_tokens > 0);
+    assert.equal(
+      result.fixed_context_tax.total_tokens,
+      result.fixed_context_tax.always_apply_tokens + result.fixed_context_tax.mcp_schema_tokens
+    );
+    assert.ok(!result.findings.some((f) => f.title === 'Glob-scoped rule size'));
   });
 });
