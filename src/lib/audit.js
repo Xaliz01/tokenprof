@@ -43,6 +43,9 @@ const OVERSIZED_HIGH = 800;
 const MCP_TOKENS_PER_SERVER = 1500;
 
 const IGNORE_KINDS = new Set(['lockfile', 'build', 'snap', 'map', 'minified', 'orm-meta']);
+const TEST_KINDS = new Set(['test', 'mock', 'integration']);
+const GENERATED_DUMP_CAP = 8;
+const SOURCE_LIKE_KINDS = new Set(['source', 'docs']);
 const SOURCE_EXTS = new Set([
   '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
   '.py', '.rb', '.go', '.rs', '.java', '.kt', '.kts',
@@ -222,13 +225,76 @@ function walkSourceFiles(dir, combinedIgnore, rootDir) {
   return files;
 }
 
-function isOrmMetaPath(relPath) {
+function isNamedOrmMetaDir(relPath) {
   const rel = normalizeRel(relPath).toLowerCase();
-  if (/(^|\/)migrations\/meta(\/|$)/.test(rel)) return true;
-  if (/(^|\/)drizzle\/meta(\/|$)/.test(rel)) return true;
-  if (/(^|\/)meta\/_journal\.json$/.test(rel)) return true;
-  if (/(^|\/)meta\/\d+_snapshot\.json$/.test(rel)) return true;
+  return /(^|\/)migrations\/meta(\/|$)/.test(rel) || /(^|\/)drizzle\/meta(\/|$)/.test(rel);
+}
+
+function ormMetaDir(relPath) {
+  const rel = normalizeRel(relPath);
+  const lower = rel.toLowerCase();
+  const idx = lower.lastIndexOf('/meta/');
+  if (idx >= 0) return rel.slice(0, idx + '/meta'.length) + '/';
+  if (lower.startsWith('meta/')) return 'meta/';
+  if (lower.endsWith('/meta')) return rel + '/';
+  return null;
+}
+
+function isKnownDrizzleMetaFile(relPath) {
+  const rel = normalizeRel(relPath);
+  const lower = rel.toLowerCase();
+  const base = path.basename(lower);
+  const inMeta = isNamedOrmMetaDir(rel) || /(^|\/)meta\//.test(lower);
+  if (!inMeta) return false;
+  if (base === '_journal.json') return true;
+  if (base.endsWith('_snapshot.json')) return true;
   return false;
+}
+
+function isOrmMetaPath(relPath) {
+  return isKnownDrizzleMetaFile(relPath);
+}
+
+function isUnknownOrmMetaPath(relPath) {
+  const rel = normalizeRel(relPath);
+  if (!rel || rel.endsWith('/')) return false;
+  return isNamedOrmMetaDir(rel) && !isKnownDrizzleMetaFile(rel);
+}
+
+function classifyTestLikePath(relPath) {
+  const rel = normalizeRel(relPath);
+  const base = path.basename(rel).toLowerCase();
+  const parts = rel.split('/').map((part) => part.toLowerCase());
+  if (parts.includes('__mocks__') || /\.mock\./.test(base) || /\.mock\.[^.]+$/.test(base)) {
+    return 'mock';
+  }
+  if (
+    parts.some((part) => part === 'integ' || part === 'integration' || part === 'e2e')
+    || /\.integ\./.test(base)
+    || /\.integration\./.test(base)
+  ) {
+    return 'integration';
+  }
+  if (
+    parts.some((part) => part === '__tests__' || part === 'test' || part === 'tests' || part === 'spec' || part === 'specs')
+    || /\.(spec|test)\./.test(base)
+  ) {
+    return 'test';
+  }
+  return null;
+}
+
+function isBroadGlob(globs) {
+  return String(globs || '')
+    .split(',')
+    .map((part) => part.trim())
+    .some((part) => part.includes('*') || part.includes('?'));
+}
+
+function formatCappedList(items, cap = GENERATED_DUMP_CAP) {
+  const list = items || [];
+  if (list.length <= cap) return list.join(', ');
+  return `${list.slice(0, cap).join(', ')} and ${list.length - cap} more`;
 }
 
 function isContractPath(relPath) {
@@ -252,8 +318,11 @@ function classifyAuditPath(relPath) {
   if (MINIFIED_PATTERNS.some((p) => base.endsWith(p))) return 'minified';
   if (parts.some((part) => NOISY_DIRS.includes(part))) return 'build';
   if (isOrmMetaPath(rel)) return 'orm-meta';
+  if (isUnknownOrmMetaPath(rel)) return 'orm-unknown';
   if (isContractPath(rel)) return 'contract';
   if (DOC_EXTS.has(ext)) return 'docs';
+  const testLike = classifyTestLikePath(rel);
+  if (testLike) return testLike;
   if (SOURCE_EXTS.has(ext)) return 'source';
   return 'source';
 }
@@ -325,8 +394,10 @@ function auditIgnoreNoise(dir) {
   const unignoredMaps = [];
   const unignoredSnaps = [];
   const unignoredOrmMeta = [];
+  const unknownOrmMeta = [];
   const unignoredLargeData = [];
   const unignoredContracts = [];
+  const sizedContracts = [];
 
   for (const file of sourceFiles) {
     const name = path.basename(file.path);
@@ -346,13 +417,28 @@ function auditIgnoreNoise(dir) {
     if (kind === 'orm-meta' && !isIgnored(file.path, allIgnore)) {
       unignoredOrmMeta.push(file.path);
     }
+    if (kind === 'orm-unknown' && !isIgnored(file.path, allIgnore)) {
+      unknownOrmMeta.push(file.path);
+    }
     const stat = (kind === 'contract' || LARGE_DATA_EXTS.has(file.ext))
       ? statSafe(file.fullPath)
       : null;
+    if (kind === 'contract' && !isIgnored(file.path, allIgnore)) {
+      const text = readText(file.fullPath);
+      const lines = text ? text.split('\n').length : 0;
+      if ((stat && stat.size > LARGE_DATA_THRESHOLD) || lines >= OVERSIZED_WARNING) {
+        sizedContracts.push(file.path);
+      }
+    }
     if (stat && stat.size > LARGE_DATA_THRESHOLD && !isIgnored(file.path, allIgnore)) {
       if (kind === 'contract') {
         unignoredContracts.push({ path: file.path, size: stat.size });
-      } else if (kind !== 'orm-meta' && kind !== 'lockfile' && LARGE_DATA_EXTS.has(file.ext)) {
+      } else if (
+        kind !== 'orm-meta'
+        && kind !== 'orm-unknown'
+        && kind !== 'lockfile'
+        && LARGE_DATA_EXTS.has(file.ext)
+      ) {
         unignoredLargeData.push({ path: file.path, size: stat.size });
       }
     }
@@ -391,7 +477,7 @@ function auditIgnoreNoise(dir) {
       axis: 'ignore',
       title: 'Unignored lockfiles',
       message: `${unignoredLockfiles.length} lockfile(s) not ignored: ${unignoredLockfiles.join(', ')}. Each can be 10k+ lines and pollutes grep results. Do not split or edit lockfiles.`,
-      suggestion: `Add to .cursorignore: ${unignoredLockfiles.join(', ')}`,
+      suggestion: 'Add the lockfiles named above to .cursorignore.',
     });
   }
 
@@ -433,21 +519,79 @@ function auditIgnoreNoise(dir) {
   }
 
   if (unignoredOrmMeta.length) {
-    const metaDirs = [...new Set(unignoredOrmMeta.map((p) => {
-      const idx = p.toLowerCase().lastIndexOf('/meta/');
-      if (idx >= 0) return p.slice(0, idx + '/meta'.length) + '/';
-      if (p.toLowerCase().startsWith('meta/')) return 'meta/';
-      return p;
-    }))];
-    for (const entry of metaDirs) {
-      if (!suggestedIgnores.includes(entry)) suggestedIgnores.push(entry);
+    const unknownByDir = new Map();
+    for (const filePath of unknownOrmMeta) {
+      const dir = ormMetaDir(filePath) || filePath;
+      if (!unknownByDir.has(dir)) unknownByDir.set(dir, []);
+      unknownByDir.get(dir).push(filePath);
+    }
+    const generatedByDir = new Map();
+    for (const filePath of unignoredOrmMeta) {
+      const dir = ormMetaDir(filePath) || filePath;
+      if (!generatedByDir.has(dir)) generatedByDir.set(dir, []);
+      generatedByDir.get(dir).push(filePath);
+    }
+
+    const namedGenerated = [];
+    const collapsedDirs = [];
+    for (const [dir, files] of generatedByDir) {
+      const unknowns = unknownByDir.get(dir) || [];
+      if (unknowns.length) {
+        const journals = files.filter((p) => path.basename(p).toLowerCase() === '_journal.json');
+        const snapshots = files.filter((p) => path.basename(p).toLowerCase().endsWith('_snapshot.json'));
+        for (const journal of journals) {
+          if (!suggestedIgnores.includes(journal)) suggestedIgnores.push(journal);
+          namedGenerated.push(journal);
+        }
+        if (snapshots.length && snapshots.length <= GENERATED_DUMP_CAP) {
+          for (const snapshot of snapshots) {
+            if (!suggestedIgnores.includes(snapshot)) suggestedIgnores.push(snapshot);
+            namedGenerated.push(snapshot);
+          }
+        } else if (snapshots.length) {
+          const glob = `${dir}*_snapshot.json`;
+          if (!suggestedIgnores.includes(glob)) suggestedIgnores.push(glob);
+          namedGenerated.push(`${glob} (${snapshots.length} snapshots)`);
+        }
+      } else if (!suggestedIgnores.includes(dir)) {
+        suggestedIgnores.push(dir);
+        collapsedDirs.push(dir);
+      } else {
+        collapsedDirs.push(dir);
+      }
+    }
+
+    const namedUnknowns = unknownOrmMeta.slice();
+    const messageParts = [
+      `${unignoredOrmMeta.length} generated ORM metadata file(s) not ignored.`,
+    ];
+    if (collapsedDirs.length) {
+      messageParts.push(`Standard Drizzle metadata can be ignored as ${collapsedDirs.join(', ')}.`);
+    }
+    if (namedGenerated.length) {
+      messageParts.push(`Name snapshots and the journal instead of hiding the directory: ${formatCappedList(namedGenerated)}.`);
+    }
+    if (namedUnknowns.length) {
+      messageParts.push(`Unknown files under migrations/meta need confirmation before ignore: ${formatCappedList(namedUnknowns)}.`);
     }
     findings.push({
       severity: 'medium',
       axis: 'ignore',
       title: 'Unignored ORM migration metadata',
-      message: `${unignoredOrmMeta.length} ORM metadata file(s) not ignored: ${unignoredOrmMeta.slice(0, 8).join(', ')}${unignoredOrmMeta.length > 8 ? '...' : ''}. These are generated migration artifacts.`,
-      suggestion: `Add to .cursorignore: ${metaDirs.join(', ')}. Do not split or edit migration metadata.`,
+      message: `${messageParts.join(' ')} These generated files are migration artifacts. Do not split or edit them.`,
+      suggestion: namedUnknowns.length
+        ? 'Ignore named Drizzle snapshots and _journal.json. Confirm unknown metadata files before adding them to .cursorignore.'
+        : `Add to .cursorignore: ${collapsedDirs.join(', ') || namedGenerated.join(', ')}. Do not split or edit migration metadata.`,
+    });
+  }
+
+  if (unknownOrmMeta.length && !unignoredOrmMeta.length) {
+    findings.push({
+      severity: 'info',
+      axis: 'ignore',
+      title: 'Unknown migration metadata files',
+      message: `${unknownOrmMeta.length} file(s) under migrations/meta are not recognized Drizzle snapshots or _journal.json: ${formatCappedList(unknownOrmMeta)}. Confirm before ignoring them.`,
+      suggestion: 'Leave unknown metadata files readable until a human confirms they are generated.',
     });
   }
 
@@ -464,15 +608,11 @@ function auditIgnoreNoise(dir) {
     });
   }
 
-  if (unignoredContracts.length) {
-    for (const f of unignoredContracts) suggestedContracts.push(f.path);
-    findings.push({
-      severity: 'medium',
-      axis: 'ignore',
-      title: 'Large contract/schema files',
-      message: `${unignoredContracts.length} contract or schema file(s) over 50 KB: ${unignoredContracts.map((f) => f.path).join(', ')}. Use Grep, jq, or offset reads. Do not add these to .cursorignore unless a human confirms.`,
-      suggestion: 'Keep contracts readable with filtered access (Grep/jq or offset/limit). Confirm with a human before ignoring a contract.',
-    });
+  for (const f of unignoredContracts) {
+    if (!suggestedContracts.includes(f.path)) suggestedContracts.push(f.path);
+  }
+  for (const contractPath of sizedContracts) {
+    if (!suggestedContracts.includes(contractPath)) suggestedContracts.push(contractPath);
   }
 
   if (!hasClaudeignore && claudeCodeUse && (noisyArtifacts > 0 || suggestedIgnores.length > 0)) {
@@ -511,6 +651,19 @@ function auditInstructionTax(dir) {
   const alwaysApplyLines = Math.ceil(alwaysApplyTotalChars / 80);
   const alwaysApplyPaths = alwaysApplyFiles.map((f) => f.path);
 
+  const globScopedFiles = realMdc.filter((f) => f.always_apply !== true && f.globs);
+  const broadGlobFiles = globScopedFiles.filter((f) => isBroadGlob(f.globs));
+  let globTotalChars = 0;
+  for (const f of broadGlobFiles) {
+    globTotalChars += f.chars || 0;
+  }
+  const globRuleSummary = {
+    files: broadGlobFiles.length,
+    paths: broadGlobFiles.map((f) => f.path),
+    total_chars: globTotalChars,
+    total_tokens: charsToTokens(globTotalChars),
+  };
+
   if (alwaysApplyFiles.length > 0 && (alwaysApplyLines > 500 || alwaysApplyTokens > 2000)) {
     findings.push({
       severity: 'high',
@@ -526,6 +679,16 @@ function auditInstructionTax(dir) {
       title: 'Many alwaysApply rules',
       message: `${alwaysApplyFiles.length} rules have alwaysApply: true: ${alwaysApplyPaths.join(', ')}. Each adds to the fixed context tax on every turn.`,
       suggestion: 'Consider converting file-specific alwaysApply rules to glob-scoped rules.',
+    });
+  }
+
+  if (alwaysApplyTokens === 0 && broadGlobFiles.length) {
+    findings.push({
+      severity: 'info',
+      axis: 'instructions',
+      title: 'Glob-scoped rule size',
+      message: `${broadGlobFiles.length} broad glob-scoped rule(s) totalling ~${globRuleSummary.total_tokens} tokens (~${globTotalChars} chars). Fixed alwaysApply tax is ~0, but Cursor can still load several matching globs together while coding. This size is informational and is not added to fixed tokens/turn.`,
+      suggestion: 'Keep glob-scoped rules narrow. Do not treat this glob-rule size as fixed per-turn tax.',
     });
   }
 
@@ -637,6 +800,7 @@ function auditInstructionTax(dir) {
       total_chars: alwaysApplyTotalChars,
       total_tokens: alwaysApplyTokens,
     },
+    globRules: globRuleSummary,
     totalRuleFiles: mdcFiles.length,
     agentFiles,
     alwaysOnRules,
@@ -744,6 +908,12 @@ function sizingAdvice(kind) {
   if (kind === 'docs') {
     return 'Prefer offset/limit reads for long docs. Split only if a human confirms the file is hand-maintained source.';
   }
+  if (TEST_KINDS.has(kind)) {
+    return 'These are tests, mocks, or integration files, not production source. Split a very large test only if needed. Do not treat 400-line specs like business modules.';
+  }
+  if (kind === 'orm-unknown') {
+    return 'Confirm whether this metadata file is generated before ignoring or splitting it.';
+  }
   return 'Split named source files into focused modules when feasible. Use offset/limit reads for files that must stay large. Confirm before splitting a module.';
 }
 
@@ -775,8 +945,12 @@ function auditFileSizing(dir, sessionEvents) {
 
   oversized.sort((a, b) => b.lines - a.lines);
 
-  const sourceHigh = oversized.filter((f) => f.severity === 'high' && (f.kind === 'source' || f.kind === 'docs'));
-  const sourceWarn = oversized.filter((f) => f.severity === 'warning' && (f.kind === 'source' || f.kind === 'docs'));
+  const sourceHigh = oversized.filter((f) => f.severity === 'high' && SOURCE_LIKE_KINDS.has(f.kind));
+  const sourceWarn = oversized.filter((f) => f.severity === 'warning' && SOURCE_LIKE_KINDS.has(f.kind));
+  const testHigh = oversized.filter((f) => f.severity === 'high' && TEST_KINDS.has(f.kind));
+  const testWarn = oversized.filter((f) => f.severity === 'warning' && TEST_KINDS.has(f.kind));
+  const unknownMetaOversized = oversized.filter((f) => f.kind === 'orm-unknown');
+  const unknownMetaPresent = sourceFiles.some((file) => classifyAuditPath(file.path) === 'orm-unknown');
   const contractOversized = oversized.filter((f) => f.kind === 'contract');
   const ignoreOversized = oversized.filter((f) => IGNORE_KINDS.has(f.kind));
 
@@ -796,7 +970,7 @@ function auditFileSizing(dir, sessionEvents) {
       title: 'Token bomb files (>800 lines)',
       message: `${sourceHigh.length} file(s) exceed 800 lines. ${parts.join(' ')}`,
       suggestion: realSource.length
-        ? `Split only these source files if needed: ${realSource.map((f) => f.path).join(', ')}. Confirm before splitting a module. Never split lockfiles, generated artifacts, or migration metadata.`
+        ? 'Split only the production source files named above if needed. Confirm before splitting a module. Never split lockfiles, generated artifacts, or migration metadata.'
         : 'Use offset/limit reads for these long docs. Do not split generated files.',
     });
   }
@@ -807,26 +981,56 @@ function auditFileSizing(dir, sessionEvents) {
       title: 'Oversized files (400–800 lines)',
       message: `${sourceWarn.length} file(s) between 400–800 lines: ${sourceWarn.map(formatSizedFile).join(', ')}.`,
       suggestion: sourceWarn.some((f) => f.kind === 'source')
-        ? `Consider splitting these source files when feasible: ${sourceWarn.filter((f) => f.kind === 'source').map((f) => f.path).join(', ')}. Confirm before splitting a module.`
+        ? 'Consider splitting the production source files named above when feasible. Confirm before splitting a module.'
         : 'Prefer offset/limit reads for these long files.',
     });
   }
-  if (contractOversized.length) {
+  if (testHigh.length) {
     findings.push({
-      severity: contractOversized.some((f) => f.severity === 'high') ? 'high' : 'medium',
+      severity: 'high',
       axis: 'file-sizing',
-      title: 'Large contract/schema files need filtered access',
-      message: `${contractOversized.length} contract or schema file(s) are large: ${contractOversized.map(formatSizedFile).join(', ')}.`,
-      suggestion: sizingAdvice('contract'),
+      title: 'Large test, mock, or integration files (>800 lines)',
+      message: `${testHigh.length} test, mock, or integration file(s) exceed 800 lines: ${testHigh.map((f) => `${formatSizedFile(f)} [${f.kind}]`).join(', ')}. These are not production source.`,
+      suggestion: sizingAdvice('test'),
+    });
+  }
+  if (testWarn.length) {
+    findings.push({
+      severity: 'info',
+      axis: 'file-sizing',
+      title: 'Oversized test, mock, or integration files (400–800 lines)',
+      message: `${testWarn.length} test, mock, or integration file(s) between 400–800 lines: ${testWarn.map((f) => `${formatSizedFile(f)} [${f.kind}]`).join(', ')}. Keep them out of the production split bucket.`,
+      suggestion: 'Do not split 400-line specs as if they were business modules. Prefer offset/limit reads unless a human asks to split a test.',
+    });
+  }
+  if (unknownMetaOversized.length) {
+    findings.push({
+      severity: 'info',
+      axis: 'file-sizing',
+      title: 'Large unknown migration metadata files',
+      message: `${unknownMetaOversized.length} oversized file(s) under migrations/meta are not recognized Drizzle snapshots or _journal.json: ${unknownMetaOversized.map(formatSizedFile).join(', ')}.`,
+      suggestion: sizingAdvice('orm-unknown'),
     });
   }
   if (ignoreOversized.length) {
+    const ormFiles = ignoreOversized.filter((f) => f.kind === 'orm-meta');
+    const otherGenerated = ignoreOversized.filter((f) => f.kind !== 'orm-meta');
+    const dumpParts = [];
+    if (ormFiles.length && !unknownMetaPresent) {
+      const ormDirs = [...new Set(ormFiles.map((f) => ormMetaDir(f.path) || f.path))];
+      dumpParts.push(`ORM metadata collapsed to ${ormDirs.join(', ')} (${ormFiles.length} file(s))`);
+    } else if (ormFiles.length) {
+      dumpParts.push(formatCappedList(ormFiles.map((f) => `${f.path} [${f.kind}]`)));
+    }
+    if (otherGenerated.length) {
+      dumpParts.push(formatCappedList(otherGenerated.map((f) => `${formatSizedFile(f)} [${f.kind}]`)));
+    }
     findings.push({
       severity: 'medium',
       axis: 'file-sizing',
       title: 'Large generated or lock files should be ignored',
-      message: `${ignoreOversized.length} oversized lockfile, snapshot, map, build, or ORM metadata file(s): ${ignoreOversized.map((f) => `${formatSizedFile(f)} [${f.kind}]`).join(', ')}.`,
-      suggestion: 'Add these paths to .cursorignore. Never split or edit lockfiles, generated artifacts, or migration metadata.',
+      message: `${ignoreOversized.length} oversized lockfile, snapshot, map, build, or ORM metadata file(s): ${dumpParts.join('. ')}.`,
+      suggestion: 'Add the generated paths already named in Suggested .cursorignore. Never split or edit lockfiles, generated artifacts, or migration metadata.',
     });
   }
 
@@ -862,13 +1066,17 @@ function auditFileSizing(dir, sessionEvents) {
         message: `${hotspots.length} oversized file(s) are also frequently read in sessions. Top: ${hotspots.slice(0, 5).map((f) => `${f.path} (${f.lines} lines, ~${f.tokens} tokens, ${f.readCount} Read(s) across ${f.sessionCount} session(s), ${f.kind})`).join(', ')}.`,
         suggestion: hotspots.every((f) => IGNORE_KINDS.has(f.kind))
           ? 'Ignore these generated or lock files. Never split them.'
-          : 'Classify each hotspot before acting: ignore generated/lock files, use Grep/jq or offset reads for contracts, and split only named source files after confirmation.',
+          : 'Classify each hotspot before acting: ignore generated/lock files, use Grep/jq or offset reads for contracts, split only named production source files after confirmation, and treat tests, mocks, and integration files separately.',
         hotspots: hotspots.slice(0, 10),
       });
     }
   }
 
-  return { findings, oversized: oversized.slice(0, 20) };
+  return {
+    findings,
+    oversized: oversized.slice(0, 20),
+    contracts: contractOversized.map((f) => f.path),
+  };
 }
 
 function auditFileNaming(dir) {
@@ -943,7 +1151,9 @@ function auditAgentErgonomics(dir, conventions) {
         title: covered
           ? 'Cursor rules already cover agent commands'
           : 'Check existing Cursor rules before adding AGENTS.md',
-        message: `.cursor/rules already exist (${ruleInfo.ruleFiles.join(', ')}). alwaysApply files: ${alwaysNames}. Check those rules for test/build/lint coverage before adding a root AGENTS.md.`,
+        message: covered
+          ? `.cursor/rules already exist (${ruleInfo.ruleFiles.join(', ')}). alwaysApply files: ${alwaysNames}. The existing Cursor rules already document test/build/lint commands.`
+          : `.cursor/rules already exist (${ruleInfo.ruleFiles.join(', ')}). alwaysApply files: ${alwaysNames}. Check those rules for test/build/lint coverage before adding a root AGENTS.md.`,
         suggestion: covered
           ? 'Do not add a new AGENTS.md. The existing Cursor rules already document test/build/lint commands.'
           : `If the existing rules do not document test/build/lint commands, add a short AGENTS.md${scriptList ? ` with: ${scriptList}` : ''}. Keep the file short and do not duplicate the existing rules.`,
@@ -1076,9 +1286,9 @@ function runAudit(dir, options = {}) {
   const score = computeScore(allFindings);
   const contextTax = computeFixedContextTax(instructionResult, mcpResult);
   const suggestedContracts = [...ignoreResult.suggestedContracts];
-  for (const file of fileSizingResult.oversized || []) {
-    if (file.kind === 'contract' && !suggestedContracts.includes(file.path)) {
-      suggestedContracts.push(file.path);
+  for (const contractPath of fileSizingResult.contracts || []) {
+    if (!suggestedContracts.includes(contractPath)) {
+      suggestedContracts.push(contractPath);
     }
   }
 
@@ -1121,6 +1331,10 @@ function formatAuditTerminal(result, options = {}) {
   }
   if (result.fixed_context_tax.mcp_schema_tokens) {
     lines.push(`  MCP schema: ~${result.fixed_context_tax.mcp_schema_tokens} tokens`);
+  }
+  const globRules = result.details?.instructions?.globRules;
+  if (!result.fixed_context_tax.always_apply_tokens && globRules && globRules.files) {
+    lines.push(`  glob-scoped rules: ~${globRules.total_tokens} tokens (informational, not fixed tax)`);
   }
   if (result.has_session_data) {
     lines.push(`Session data: ${result.session_events_count} events (cross-referencing enabled)`);
@@ -1235,6 +1449,12 @@ function redactAuditResult(result, redactor) {
               paths: (result.details.instructions.alwaysApply.paths || []).map((_, i) => `always-apply-${i + 1}`),
             }
           : result.details.instructions.alwaysApply,
+        globRules: result.details.instructions.globRules
+          ? {
+              ...result.details.instructions.globRules,
+              paths: (result.details.instructions.globRules.paths || []).map((_, i) => `glob-rule-${i + 1}`),
+            }
+          : result.details.instructions.globRules,
         agentFiles: (result.details.instructions.agentFiles || []).map((f, i) => ({
           path: `agent-file-${i + 1}`,
           chars: f.chars,
@@ -1287,7 +1507,7 @@ function buildAuditPrompt(result) {
   lines.push('- Do not modify lockfiles, generated artifacts, or migration metadata.');
   lines.push('- Do not chase the readiness score. A higher number is not success by itself.');
   lines.push('- Confirm with a human before adding a contract or schema to `.cursorignore`, and before splitting a module.');
-  lines.push('- Classify each large file before acting: ignore lockfiles, build output, `.snap`, maps, and ORM metadata; use Grep/jq or offset reads for contracts; split only named source files.');
+  lines.push('- Classify each large file before acting: ignore lockfiles, build output, `.snap`, maps, and Drizzle snapshots/_journal.json; confirm unknown files under migrations/meta before ignoring them; use Grep/jq or offset reads for contracts; split only named production source files; treat tests, mocks, and integration files separately.');
   lines.push('- Re-running `tokenprof audit` is a measurement, not the goal.');
   lines.push('');
   lines.push(`**Readiness score:** ${result.score}/100`);
@@ -1301,6 +1521,10 @@ function buildAuditPrompt(result) {
   const alwaysApplyPaths = result.details?.instructions?.alwaysApply?.paths || [];
   if (alwaysApplyPaths.length) {
     lines.push(`  - alwaysApply files: ${alwaysApplyPaths.map((p) => `\`${p}\``).join(', ')}`);
+  }
+  const globRules = result.details?.instructions?.globRules;
+  if (!result.fixed_context_tax.always_apply_tokens && globRules && globRules.files) {
+    lines.push(`  - glob-scoped rules: ~${globRules.total_tokens} tokens across ${globRules.files} broad glob rule(s). Informational only; not included in fixed tax.`);
   }
   lines.push('');
 
@@ -1417,6 +1641,7 @@ module.exports = {
   isIgnored,
   classifyAuditPath,
   IGNORE_KINDS,
+  TEST_KINDS,
   NOISY_DIRS,
   LOCKFILES,
   OVERSIZED_WARNING,
