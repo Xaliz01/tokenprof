@@ -81,6 +81,24 @@ describe('billable tokens / cost (Cursor inclusive input)', () => {
     assert.equal(cacheReadSharePercent(metrics), 80);
   });
 
+  it('prices current Grok and Composer ids from the Cursor list, not legacy family rates', () => {
+    assert.deepEqual(
+      {
+        input: lookupPricing('grok-4.7').input,
+        output: lookupPricing('Grok 4.7').output,
+        cacheRead: lookupPricing('grok-4.7').cacheRead,
+      },
+      { input: 2, output: 6, cacheRead: 0.5 }
+    );
+    assert.equal(lookupPricing('grok-4.7-fast').input, 4);
+    assert.equal(lookupPricing('Grok 4.7 (Fast)').output, 12);
+    assert.equal(lookupPricing('composer-2.5').input, 0.5);
+    assert.equal(lookupPricing('Composer 2.5 Fast').input, 3);
+    assert.equal(lookupPricing('claude-opus-5.5').input, 4);
+    assert.equal(lookupPricing('claude-sonnet-4').input, 3);
+    assert.equal(lookupPricing('grok-4').input, 3);
+  });
+
   it('recomputes cost retroactively from recorded JSONL stop metrics', () => {
     const dir = makeTempWorkspace('tokenprof-retro-');
     try {

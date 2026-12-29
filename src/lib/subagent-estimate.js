@@ -8,7 +8,7 @@ const { estimateCost, formatCost, roundMoney } = require('./pricing');
 const { collapsePairedShellEvents } = require('./shell-events');
 
 const ESTIMATE_NOTE =
-  'Estimate only: Cursor does not report subagent token counts. Tokens are inferred from the child transcript and recorded tool output (about 4 characters per token), with each turn replaying the growing context. System prompt, tool schemas, and cache are unknown, so input is priced as uncached. This is not billed cost. Compare A and B with this same estimator.';
+  'Estimate only: Cursor does not report subagent token counts. Tokens are inferred from the child transcript and recorded tool output (about 4 characters per token), with each turn replaying the growing context. The first turn is priced as uncached input; later turns price the previous prompt as cache read and only the new tokens as uncached. System prompt and tool schemas are unknown. This is not billed cost. Compare A and B with this same estimator.';
 
 function cursorProjectRoots() {
   if (process.env.TOKENPROF_CURSOR_PROJECTS != null) {
@@ -220,16 +220,50 @@ function takeToolChars(toolEvents, cursor, count) {
   return { chars, cursor: next };
 }
 
+function addTurnInput(state, contextChars) {
+  const turnInput = charsToTokens(contextChars);
+  const cacheRead = Math.min(turnInput, state.prevTurnInput);
+  state.inputTokens += turnInput;
+  state.cacheReadTokens += cacheRead;
+  state.prevTurnInput = turnInput;
+  state.turns += 1;
+}
+
+function emptyTokenEstimate(method) {
+  return {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    turns: 0,
+    method,
+  };
+}
+
+function finishTokenEstimate(state, method) {
+  return {
+    input_tokens: state.inputTokens,
+    output_tokens: state.outputTokens,
+    cache_read_input_tokens: state.cacheReadTokens,
+    turns: state.turns,
+    method,
+  };
+}
+
 /**
  * Replay a child transcript: each assistant message is one turn whose input is
  * the context so far. Recorded tool payload sizes fill the tool results that
- * Cursor transcripts omit.
+ * Cursor transcripts omit. After the first turn, the previous prompt is treated
+ * as cache read so replayed context is not billed at the uncached input rate.
  */
 function estimateFromTranscript(messages, toolEvents) {
+  const state = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    prevTurnInput: 0,
+    turns: 0,
+  };
   let contextChars = 0;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let turns = 0;
   let toolCursor = 0;
 
   for (const row of messages) {
@@ -240,10 +274,9 @@ function estimateFromTranscript(messages, toolEvents) {
       continue;
     }
     if (role !== 'assistant') continue;
-    turns += 1;
-    inputTokens += charsToTokens(contextChars);
+    addTurnInput(state, contextChars);
     const assistantChars = messageChars(message);
-    outputTokens += charsToTokens(assistantChars);
+    state.outputTokens += charsToTokens(assistantChars);
     contextChars += assistantChars;
     const taken = takeToolChars(toolEvents, toolCursor, countToolUses(message));
     contextChars += taken.chars;
@@ -255,17 +288,12 @@ function estimateFromTranscript(messages, toolEvents) {
     toolCursor += 1;
   }
 
-  return {
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-    turns,
-    method: toolEvents.length ? 'transcript-and-tools' : 'transcript',
-  };
+  return finishTokenEstimate(state, toolEvents.length ? 'transcript-and-tools' : 'transcript');
 }
 
 function estimateFromToolEvents(toolEvents) {
   if (!toolEvents.length) {
-    return { input_tokens: 0, output_tokens: 0, turns: 0, method: 'none' };
+    return emptyTokenEstimate('none');
   }
   const grouped = groupToolCallsIntoTurns(toolEvents.map((event) => event.ts));
   const turns = Math.max(1, grouped.totalTurns || 1);
@@ -275,24 +303,25 @@ function estimateFromToolEvents(toolEvents) {
     payloadByTurn[turn] += toolPayloadChars(event);
   });
 
+  const state = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    prevTurnInput: 0,
+    turns: 0,
+  };
   let contextChars = 0;
-  let inputTokens = 0;
   for (let turn = 0; turn < turns; turn += 1) {
-    inputTokens += charsToTokens(contextChars);
+    addTurnInput(state, contextChars);
     contextChars += payloadByTurn[turn];
   }
   // Tool results land in context for a following model turn, even when the
   // transcript that would show that turn is missing.
   if (contextChars > 0) {
-    inputTokens += charsToTokens(contextChars);
+    addTurnInput(state, contextChars);
   }
 
-  return {
-    input_tokens: inputTokens,
-    output_tokens: 0,
-    turns: contextChars > 0 ? turns + 1 : turns,
-    method: 'tool-events',
-  };
+  return finishTokenEstimate(state, 'tool-events');
 }
 
 function measuredChildCost(session, child) {
@@ -357,7 +386,7 @@ function priceEstimate(tokens, model) {
   const metrics = {
     input_tokens: tokens.input_tokens || 0,
     output_tokens: tokens.output_tokens || 0,
-    cache_read_input_tokens: 0,
+    cache_read_input_tokens: tokens.cache_read_input_tokens || 0,
     cache_creation_input_tokens: 0,
   };
   return estimateCost(metrics, model);
@@ -373,6 +402,7 @@ function estimateChild(session, child, transcriptPath, model) {
       method: 'cursor-metrics',
       input_tokens: measured.input_tokens,
       output_tokens: measured.output_tokens,
+      cache_read_input_tokens: 0,
       estimated_cost: measured.estimated_cost,
       estimated_cost_fmt: formatCost(measured.estimated_cost),
       transcript_found: Boolean(transcriptPath),
@@ -393,6 +423,7 @@ function estimateChild(session, child, transcriptPath, model) {
     method: available ? tokens.method : 'none',
     input_tokens: tokens.input_tokens,
     output_tokens: tokens.output_tokens,
+    cache_read_input_tokens: tokens.cache_read_input_tokens || 0,
     turns: tokens.turns,
     estimated_cost: cost,
     estimated_cost_fmt: available ? `est. ${formatCost(cost)}` : 'unavailable',
@@ -407,6 +438,7 @@ function emptyEstimate() {
     method: 'none',
     input_tokens: 0,
     output_tokens: 0,
+    cache_read_input_tokens: 0,
     estimated_cost: 0,
     estimated_cost_fmt: '—',
     children_estimated: 0,
@@ -432,6 +464,7 @@ function attachSubagentCostEstimate(session, subagents, options = {}) {
   const transcripts = matchTranscripts(session, children);
   let input = 0;
   let output = 0;
+  let cacheRead = 0;
   let cost = 0;
   let estimatedCount = 0;
   let measuredCount = 0;
@@ -439,7 +472,12 @@ function attachSubagentCostEstimate(session, subagents, options = {}) {
   const methods = new Set();
 
   for (const child of children) {
-    const estimate = estimateChild(session, child, transcripts.get(String(child.id)) || null, model);
+    const estimate = estimateChild(
+      session,
+      child,
+      transcripts.get(String(child.id)) || null,
+      child.model || model
+    );
     child.cost_estimate = estimate;
     if (estimate.measured) {
       measuredCount += 1;
@@ -453,6 +491,7 @@ function attachSubagentCostEstimate(session, subagents, options = {}) {
     methods.add(estimate.method);
     input += estimate.input_tokens;
     output += estimate.output_tokens;
+    cacheRead += estimate.cache_read_input_tokens || 0;
     cost += estimate.estimated_cost;
   }
 
@@ -463,6 +502,7 @@ function attachSubagentCostEstimate(session, subagents, options = {}) {
     method: methods.size === 1 ? [...methods][0] : methods.size ? 'mixed' : 'none',
     input_tokens: input,
     output_tokens: output,
+    cache_read_input_tokens: cacheRead,
     estimated_cost: roundMoney(cost),
     estimated_cost_fmt: available ? `est. ${formatCost(cost)}` : unavailable ? 'unavailable' : '—',
     children_estimated: estimatedCount,
