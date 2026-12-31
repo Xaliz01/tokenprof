@@ -129,8 +129,35 @@ function matchKeys(value) {
   return dashed === id ? [id] : [id, dashed];
 }
 
+let pricingOverrides = {};
+
+function setPricingOverrides(overrides) {
+  pricingOverrides = overrides && typeof overrides === 'object' ? overrides : {};
+}
+
+function overrideFor(modelId) {
+  if (!modelId || !pricingOverrides || typeof pricingOverrides !== 'object') return null;
+  const keys = matchKeys(normalizeModelId(modelId) || modelId);
+  for (const [name, value] of Object.entries(pricingOverrides)) {
+    if (!value || typeof value !== 'object') continue;
+    const needles = matchKeys(normalizeModelId(name) || name);
+    if (needles.some((needle) => keys.some((key) => key.includes(needle)))) {
+      return {
+        match: name,
+        input: Number(value.input) || 0,
+        output: Number(value.output) || 0,
+        cacheRead: Number(value.cacheRead ?? value.cache_read) || 0,
+        cacheWrite: Number(value.cacheWrite ?? value.cache_write) || 0,
+      };
+    }
+  }
+  return null;
+}
+
 function lookupPricing(model) {
   const id = normalizeModelId(model);
+  const override = overrideFor(id || model);
+  if (override) return override;
   if (!id) return { ...DEFAULT_PRICING };
   const keys = matchKeys(id);
 
@@ -221,6 +248,7 @@ module.exports = {
   MODEL_PRICING,
   DEFAULT_PRICING,
   lookupPricing,
+  setPricingOverrides,
   resolveBillableTokens,
   cacheReadSharePercent,
   estimateCost,

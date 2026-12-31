@@ -1,0 +1,189 @@
+'use strict';
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { makeTempWorkspace, rmTemp, runCli } = require('./helpers');
+const { detectPackageManager, installCommand } = require('../src/lib/package-manager');
+const { resolveInitMode } = require('../src/commands/init');
+const { readHooksJson } = require('../src/lib/hooks');
+const { teamHookPath } = require('../src/lib/team-hook');
+const { readEvents } = require('../src/lib/storage');
+const { lookupPricing, setPricingOverrides } = require('../src/lib/pricing');
+
+describe('init mode selection', () => {
+  it('uses --mode when provided', async () => {
+    assert.equal(await resolveInitMode({ mode: 'team' }), 'team');
+    assert.equal(await resolveInitMode({ mode: 'personal' }), 'personal');
+  });
+
+  it('defaults to personal when stdin is not a TTY and no flag is set', async () => {
+    const previous = process.env.TOKENPROF_FORCE_TTY;
+    delete process.env.TOKENPROF_FORCE_TTY;
+    try {
+      assert.equal(await resolveInitMode({}), 'personal');
+    } finally {
+      if (previous == null) delete process.env.TOKENPROF_FORCE_TTY;
+      else process.env.TOKENPROF_FORCE_TTY = previous;
+    }
+  });
+
+  it('asks on a TTY and accepts team', async () => {
+    const previous = process.env.TOKENPROF_FORCE_TTY;
+    process.env.TOKENPROF_FORCE_TTY = '1';
+    const dir = makeTempWorkspace('tokenprof-mode-tty-');
+    try {
+      const result = runCli(['init'], {
+        cwd: dir,
+        input: '2\nn\n',
+        env: { TOKENPROF_FORCE_TTY: '1' },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Install mode:/);
+      assert.match(result.stdout, /mode:\s+team/);
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      assert.equal(pkg.devDependencies.tokenprof, require('../package.json').version);
+    } finally {
+      if (previous == null) delete process.env.TOKENPROF_FORCE_TTY;
+      else process.env.TOKENPROF_FORCE_TTY = previous;
+      rmTemp(dir);
+    }
+  });
+});
+
+describe('package manager detection', () => {
+  let dir;
+  beforeEach(() => {
+    dir = makeTempWorkspace('tokenprof-pm-');
+  });
+  afterEach(() => {
+    rmTemp(dir);
+  });
+
+  it('detects npm, pnpm, yarn, and bun from lockfiles', () => {
+    assert.equal(detectPackageManager(dir), 'npm');
+    fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}\n');
+    assert.equal(detectPackageManager(dir), 'npm');
+    fs.writeFileSync(path.join(dir, 'yarn.lock'), '# yarn\n');
+    assert.equal(detectPackageManager(dir), 'yarn');
+    fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+    assert.equal(detectPackageManager(dir), 'pnpm');
+    fs.writeFileSync(path.join(dir, 'bun.lock'), '');
+    assert.equal(detectPackageManager(dir), 'bun');
+    assert.equal(installCommand('pnpm', '2.1.0'), 'pnpm add -D tokenprof@2.1.0');
+    assert.equal(installCommand('yarn', '2.1.0'), 'yarn add -D tokenprof@2.1.0');
+    assert.equal(installCommand('bun', '2.1.0'), 'bun add -d tokenprof@2.1.0');
+    assert.equal(installCommand('npm', '2.1.0'), 'npm install --save-dev tokenprof@2.1.0');
+  });
+});
+
+describe('team init / uninstall', () => {
+  let dir;
+  beforeEach(() => {
+    dir = makeTempWorkspace('tokenprof-team-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'sample-app', private: true }, null, 2) + '\n');
+    fs.writeFileSync(path.join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+  });
+  afterEach(() => {
+    rmTemp(dir);
+  });
+
+  it('writes shareable hooks, pins the current version, and prints the install command', () => {
+    const result = runCli(['init', '--mode', 'team'], { cwd: dir });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /pnpm add -D tokenprof@/);
+    assert.match(result.stdout, /does not use the network/);
+
+    const hooks = readHooksJson(dir);
+    assert.equal(hooks.hooks.postToolUse[0].command, 'node .cursor/tokenprof-hook.js postToolUse');
+    assert.equal(hooks.hooks.subagentStart[0].command, 'node .cursor/tokenprof-hook.js subagentStart');
+    assert.ok(fs.existsSync(teamHookPath(dir)));
+    const wrapper = fs.readFileSync(teamHookPath(dir), 'utf8');
+    assert.match(wrapper, /node_modules/);
+    assert.match(wrapper, /process\.exit\(0\)/);
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    assert.equal(pkg.devDependencies.tokenprof, require('../package.json').version);
+    assert.equal(fs.existsSync(path.join(dir, '.tokenprof', 'runtime')), false);
+  });
+
+  it('updates team gitignore idempotently and keeps config.json commitable', () => {
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.tokenprof/\n.cursor/hooks.json\nnode_modules/\n');
+    runCli(['init', '--mode', 'team'], { cwd: dir });
+    runCli(['init', '--mode', 'team'], { cwd: dir });
+    const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
+    assert.equal((gi.match(/^\.tokenprof\/sessions\.jsonl$/gm) || []).length, 1);
+    assert.equal((gi.match(/^!\.tokenprof\/config\.json$/gm) || []).length, 1);
+    assert.doesNotMatch(gi, /^\.tokenprof\/$/m);
+    assert.doesNotMatch(gi, /^\.cursor\/hooks\.json$/m);
+    assert.match(gi, /node_modules\//);
+  });
+
+  it('no-ops when node_modules/tokenprof is missing', () => {
+    runCli(['init', '--mode', 'team'], { cwd: dir });
+    const hook = spawnSync(process.execPath, [teamHookPath(dir), 'postToolUse'], {
+      cwd: dir,
+      input: JSON.stringify({ conversation_id: 'sess-missing', tool_name: 'Read' }),
+      encoding: 'utf8',
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.equal(hook.stdout, '');
+    assert.equal(readEvents(dir).length, 0);
+
+    const start = spawnSync(process.execPath, [teamHookPath(dir), 'subagentStart'], {
+      cwd: dir,
+      input: '{}',
+      encoding: 'utf8',
+    });
+    assert.equal(start.status, 0, start.stderr);
+    assert.equal(start.stdout, '{"permission":"allow"}\n');
+  });
+
+  it('replaces personal hooks so sessions are not recorded twice', () => {
+    const personal = runCli(['init', '--mode', 'personal'], { cwd: dir });
+    assert.equal(personal.status, 0, personal.stderr);
+    const team = runCli(['init', '--mode', 'team', '--yes'], {
+      cwd: dir,
+      env: { PATH: '/usr/bin:/bin' },
+    });
+    // --yes may try the package manager; hooks must still be team-only.
+    const hooks = readHooksJson(dir);
+    const commands = hooks.hooks.postToolUse.map((entry) => entry.command);
+    assert.equal(commands.length, 1);
+    assert.equal(commands[0], 'node .cursor/tokenprof-hook.js postToolUse');
+    assert.match(team.stdout + team.stderr, /Personal tokenprof hooks|mode:\s+team/);
+  });
+
+  it('uninstalls team hooks, wrapper, and the devDependency entry', () => {
+    runCli(['init', '--mode', 'team'], { cwd: dir });
+    const result = runCli(['uninstall'], { cwd: dir });
+    assert.equal(result.status, 0, result.stderr);
+    const hooks = readHooksJson(dir);
+    assert.equal(hooks.hooks.postToolUse, undefined);
+    assert.equal(fs.existsSync(teamHookPath(dir)), false);
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    assert.equal(pkg.devDependencies, undefined);
+  });
+
+  it('uninstalls personal hooks without touching package.json', () => {
+    runCli(['init', '--mode', 'personal'], { cwd: dir });
+    const result = runCli(['uninstall'], { cwd: dir });
+    assert.equal(result.status, 0, result.stderr);
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    assert.equal(pkg.devDependencies, undefined);
+    assert.equal(fs.existsSync(teamHookPath(dir)), false);
+  });
+});
+
+describe('shared config', () => {
+  it('applies pricing overrides from .tokenprof/config.json', () => {
+    setPricingOverrides({
+      'example-model': { input: 9, output: 9, cacheRead: 1, cacheWrite: 1 },
+    });
+    const priced = lookupPricing('example-model');
+    assert.equal(priced.input, 9);
+    setPricingOverrides({});
+  });
+});

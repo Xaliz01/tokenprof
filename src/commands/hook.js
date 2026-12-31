@@ -5,6 +5,7 @@ const { resolveWorkspaceRoot } = require('../lib/workspace');
 const { appendEvent, ensureTokenprofDir } = require('../lib/storage');
 const { estimateCost } = require('../lib/pricing');
 const { rememberSubagent, resolveLinkedSessionId } = require('../lib/subagents');
+const { applyWorkspaceConfig } = require('../lib/config');
 
 /**
  * Hook entrypoint: `tokenprof hook <eventName> [--root <dir>] [--adapter <id>]`
@@ -44,6 +45,7 @@ async function hookCommand(argv) {
       cwd: process.cwd(),
       root: root || undefined,
     });
+    applyWorkspaceConfig(workspaceRoot);
     ensureTokenprofDir(workspaceRoot);
     rememberSubagent(workspaceRoot, payload);
 

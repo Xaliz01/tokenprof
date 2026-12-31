@@ -17,7 +17,7 @@ describe('CLI version and help', () => {
     const result = runCli(['--version']);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), require('../package.json').version);
-    assert.equal(require('../package.json').version, '2.0.0');
+    assert.equal(require('../package.json').version, '2.1.0');
   });
 
   it('help lists profiler commands and omits optimize', () => {
@@ -29,6 +29,8 @@ describe('CLI version and help', () => {
     assert.match(result.stdout, /tokenprof advise/);
     assert.match(result.stdout, /tokenprof audit/);
     assert.match(result.stdout, /tokenprof ui/);
+    assert.match(result.stdout, /--mode personal\|team/);
+    assert.match(result.stdout, /--yes/);
     assert.doesNotMatch(result.stdout, /optimize/);
     assert.doesNotMatch(result.stdout, /--session <id>/);
     assert.doesNotMatch(result.stdout, /--check-rule/);
