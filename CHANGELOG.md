@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.2
+
+`tokenprof init` prints the Personal/Team question, reads the answer, and closes the prompt so the process exits. Personal mode writes user-level Cursor hooks and never changes `package.json` or the lockfile. Team mode uses one stable `node -e` command, which stays CommonJS when the repo sets `"type": "module"`, resolves a pnpm-linked `tokenprof`, and does not commit a hook script. Switching between personal and team removes the other setup after confirmation, or prints the commands when stdin is not a TTY. Team uninstall removes the dependency with the package manager. `tokenprof doctor` reports hook mode, files, package resolution, and the last hook event. Hook failures are appended to `.tokenprof/hook-errors.log`, with secrets redacted.
+
 ## 2.1.1
 
 Team `init` now reports ignored `.tokenprof` data files separately from `.tokenprof/config.json`, which stays available to commit. CI uses `actions/checkout@v7` and `actions/setup-node@v7`, and pull-request checks run for pull requests targeting `main`.

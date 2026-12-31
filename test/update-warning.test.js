@@ -64,6 +64,8 @@ describe('stale version warnings', () => {
     const dir = makeTempWorkspace();
     try {
       runCli(['init'], { cwd: dir });
+      const { installRuntime } = require('../src/lib/runtime');
+      installRuntime(dir);
       stampRuntime(dir, '1.0.0', 'stale-runtime\n');
 
       const report = runCli(['report'], { cwd: dir });
@@ -102,6 +104,7 @@ describe('stale version warnings', () => {
     const dir = makeTempWorkspace();
     try {
       runCli(['init'], { cwd: dir });
+      require('../src/lib/runtime').installRuntime(dir);
       stampRuntime(dir, '1.0.0');
 
       const hook = spawnSync(
@@ -162,7 +165,10 @@ describe('tokenprof update', () => {
   it('refreshes the copied runtime and hooks without writing package.json', () => {
     const init = runCli(['init'], { cwd: dir });
     assert.equal(init.status, 0, init.stderr);
+    const { installRuntime } = require('../src/lib/runtime');
+    installRuntime(dir);
     stampRuntime(dir, '1.0.0', 'stale-runtime\n');
+    fs.mkdirSync(path.join(dir, '.cursor'), { recursive: true });
     fs.writeFileSync(
       path.join(dir, '.cursor', 'hooks.json'),
       JSON.stringify(
@@ -188,11 +194,13 @@ describe('tokenprof update', () => {
     assert.notEqual(restored, 'stale-runtime\n');
     assert.equal(fs.existsSync(path.join(dir, 'package.json')), false);
 
-    const hooks = readHooksJson(dir);
+    const { homeFor } = require('./helpers');
+    const { userHooksPath } = require('../src/lib/user-hook');
+    const hooks = JSON.parse(fs.readFileSync(userHooksPath(homeFor(dir)), 'utf8'));
     assert.ok(hooks.hooks.stop);
-    assert.ok(hooks.hooks.stop[0].command.includes(runtimeBinPath(dir)));
+    assert.match(hooks.hooks.stop[0].command, /tokenprof-hook\.cjs/);
     assert.match(update.stdout, /Updated tokenprof to /);
-    assert.match(update.stdout, /copied runtime/);
+    assert.match(update.stdout, /user runtime/);
   });
 
   it('keeps a --global install on PATH hooks and does not add a runtime copy requirement', () => {
@@ -201,8 +209,10 @@ describe('tokenprof update', () => {
 
     const update = runCli(['update'], { cwd: dir });
     assert.equal(update.status, 0, update.stderr);
-    const hooks = readHooksJson(dir);
-    assert.match(hooks.hooks.postToolUse[0].command, /^tokenprof hook postToolUse/);
+    const { homeFor } = require('./helpers');
+    const { userHooksPath } = require('../src/lib/user-hook');
+    const hooks = JSON.parse(fs.readFileSync(userHooksPath(homeFor(dir)), 'utf8'));
+    assert.equal(hooks.hooks.postToolUse[0].command, 'tokenprof hook');
     assert.equal(fs.existsSync(runtimeDir(dir)), false);
     assert.equal(fs.existsSync(path.join(dir, 'package.json')), false);
   });
@@ -238,6 +248,7 @@ process.stdout.write('delegated-update\\n');
 
   it('does not recurse when the latest process is already delegated', () => {
     runCli(['init'], { cwd: dir });
+    require('../src/lib/runtime').installRuntime(dir);
     stampRuntime(dir, '1.0.0', 'stale-runtime\n');
 
     const update = runCli(['update'], {

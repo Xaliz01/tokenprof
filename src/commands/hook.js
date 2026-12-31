@@ -6,6 +6,7 @@ const { appendEvent, ensureTokenprofDir } = require('../lib/storage');
 const { estimateCost } = require('../lib/pricing');
 const { rememberSubagent, resolveLinkedSessionId } = require('../lib/subagents');
 const { applyWorkspaceConfig } = require('../lib/config');
+const { appendHookError, writeHookStatus } = require('../lib/hook-log');
 
 /**
  * Hook entrypoint: `tokenprof hook <eventName> [--root <dir>] [--adapter <id>]`
@@ -14,11 +15,8 @@ const { applyWorkspaceConfig } = require('../lib/config');
  * subagentStart is a permission hook, so it answers {"permission":"allow"}.
  */
 async function hookCommand(argv) {
-  const { eventName, root, adapter: adapterHintFlag, rest } = parseHookArgv(argv);
-  if (!eventName) {
-    // Passive: do not fail the agent.
-    return silentOk();
-  }
+  const parsed = parseHookArgv(argv);
+  let { eventName, root, adapter: adapterHintFlag, rest } = parsed;
 
   let payload = {};
   try {
@@ -26,10 +24,19 @@ async function hookCommand(argv) {
     if (raw.trim()) {
       payload = JSON.parse(raw);
     }
-  } catch {
+  } catch (err) {
     return silentOk(eventName);
   }
 
+  if (!eventName) {
+    eventName = payload.hook_event_name || payload.hookEventName || null;
+  }
+  if (!eventName) {
+    // Passive: do not fail the agent.
+    return silentOk();
+  }
+
+  let workspaceRoot = null;
   try {
     const adapterHint =
       adapterHintFlag ||
@@ -40,7 +47,7 @@ async function hookCommand(argv) {
     const adapter = resolveAdapter(eventName, adapterHint);
     if (!adapter) return silentOk(eventName);
 
-    const workspaceRoot = resolveWorkspaceRoot({
+    workspaceRoot = resolveWorkspaceRoot({
       payload,
       cwd: process.cwd(),
       root: root || undefined,
@@ -74,8 +81,13 @@ async function hookCommand(argv) {
       }
       appendEvent(workspaceRoot, event);
     }
-  } catch {
+    writeHookStatus(workspaceRoot, { event: eventName, ok: true });
+  } catch (err) {
     // Never disrupt the coding agent.
+    if (workspaceRoot) {
+      appendHookError(workspaceRoot, err && err.message ? err.message : 'hook failed');
+      writeHookStatus(workspaceRoot, { event: eventName, ok: false });
+    }
   }
 
   return silentOk(eventName);

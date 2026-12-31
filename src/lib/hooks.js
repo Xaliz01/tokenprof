@@ -18,6 +18,11 @@ function hooksJsonPath(workspaceRoot) {
   return path.join(workspaceRoot, '.cursor', 'hooks.json');
 }
 
+function userHooksJsonPath(home) {
+  const os = require('node:os');
+  return path.join(home || os.homedir(), '.cursor', 'hooks.json');
+}
+
 function buildHookCommand(options = {}) {
   if (options.command) return options.command;
 
@@ -69,8 +74,8 @@ function makeTokenprofHooks(baseCommand, options = {}) {
   return hooks;
 }
 
-function readHooksJson(workspaceRoot) {
-  const file = hooksJsonPath(workspaceRoot);
+function readHooksJson(workspaceRoot, hooksFile) {
+  const file = hooksFile || hooksJsonPath(workspaceRoot);
   if (!fs.existsSync(file)) return null;
   const raw = fs.readFileSync(file, 'utf8');
   try {
@@ -82,12 +87,29 @@ function readHooksJson(workspaceRoot) {
   }
 }
 
-function writeHooksJson(workspaceRoot, data) {
-  const cursorDir = path.join(workspaceRoot, '.cursor');
-  fs.mkdirSync(cursorDir, { recursive: true });
-  const file = hooksJsonPath(workspaceRoot);
-  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  return file;
+function writeHooksJson(workspaceRoot, data, hooksFile) {
+  const file = hooksFile || hooksJsonPath(workspaceRoot);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const next = JSON.stringify(data, null, 2) + '\n';
+  if (fs.existsSync(file)) {
+    const current = fs.readFileSync(file, 'utf8');
+    if (current === next) return { file, wrote: false };
+    // Same hook data with different formatting still changes the bytes Cursor
+    // watches. Skip the write when the parsed content already matches.
+    try {
+      if (stableStringify(JSON.parse(current)) === stableStringify(data)) {
+        return { file, wrote: false };
+      }
+    } catch {
+      // Invalid JSON is replaced below.
+    }
+  }
+  fs.writeFileSync(file, next, 'utf8');
+  return { file, wrote: true };
+}
+
+function stableStringify(value) {
+  return JSON.stringify(value);
 }
 
 /**
@@ -96,56 +118,91 @@ function writeHooksJson(workspaceRoot, data) {
 function installHooks(workspaceRoot, options = {}) {
   const root = path.resolve(workspaceRoot);
   const team = options.mode === 'team';
-  const baseCommand = team ? 'node .cursor/tokenprof-hook.js' : buildHookCommand(options);
-  const tokenprofHooks = team
-    ? makeTeamHooks()
-    : makeTokenprofHooks(baseCommand, { root });
+  const hooksFile = options.hooksFile || (team ? hooksJsonPath(root) : userHooksJsonPath(options.home));
+  const baseCommand = options.command || (team ? require('./team-hook').teamHookCommand() : buildHookCommand(options));
+  const tokenprofHooks = makeStableHooks(baseCommand);
 
-  let existing = readHooksJson(root);
+  let existing = null;
+  try {
+    existing = readHooksJson(root, hooksFile);
+  } catch (err) {
+    throw err;
+  }
   if (!existing || typeof existing !== 'object') {
     existing = { version: 1, hooks: {} };
   }
 
-  if (!existing.version) existing.version = 1;
-  if (!existing.hooks || typeof existing.hooks !== 'object') {
-    existing.hooks = {};
-  }
+  const next = {
+    ...existing,
+    version: existing.version || 1,
+    hooks: { ...(existing.hooks && typeof existing.hooks === 'object' ? existing.hooks : {}) },
+  };
 
   for (const event of HOOK_EVENTS) {
-    const current = Array.isArray(existing.hooks[event])
-      ? existing.hooks[event].filter((h) => !isTokenprofHook(h))
+    const current = Array.isArray(next.hooks[event])
+      ? next.hooks[event].filter((h) => !isTokenprofHook(h))
       : [];
-    existing.hooks[event] = [...current, ...tokenprofHooks[event]];
+    next.hooks[event] = [...current, ...tokenprofHooks[event]];
   }
 
-  const file = writeHooksJson(root, existing);
-  return { file, command: baseCommand, events: HOOK_EVENTS, root, mode: team ? 'team' : 'personal' };
+  const written = writeHooksJson(root, next, hooksFile);
+  return {
+    file: written.file,
+    wrote: written.wrote,
+    command: baseCommand,
+    events: HOOK_EVENTS,
+    root,
+    mode: team ? 'team' : 'personal',
+  };
 }
 
-function makeTeamHooks() {
+function makeStableHooks(command) {
   const hooks = {};
   for (const event of HOOK_EVENTS) {
-    hooks[event] = [{ command: `node .cursor/tokenprof-hook.js ${event}` }];
+    hooks[event] = [{ command }];
   }
   return hooks;
 }
 
-function detectHookInstallMode(workspaceRoot) {
-  let data;
-  try {
-    data = readHooksJson(workspaceRoot);
-  } catch {
-    return null;
-  }
+function makeTeamHooks() {
+  return makeStableHooks(require('./team-hook').teamHookCommand());
+}
+
+function hookModeFromData(data) {
   if (!data || !data.hooks) return null;
   for (const entries of Object.values(data.hooks)) {
     if (!Array.isArray(entries)) continue;
     const hook = entries.find(isTokenprofHook);
     if (!hook) continue;
-    if (String(hook.command || '').includes('tokenprof-hook.js')) return 'team';
+    const command = String(hook.command || '');
+    if (
+      command.includes('tokenprof-hook.js') ||
+      command.includes('tokenprof/bin/tokenprof.js') ||
+      command.includes('--input-type=commonjs')
+    ) {
+      return 'team';
+    }
     return 'personal';
   }
   return null;
+}
+
+function detectHookInstallMode(workspaceRoot, options = {}) {
+  let projectMode = null;
+  try {
+    projectMode = hookModeFromData(readHooksJson(workspaceRoot));
+  } catch {
+    projectMode = null;
+  }
+  if (projectMode) return projectMode;
+
+  let userMode = null;
+  try {
+    userMode = hookModeFromData(readHooksJson(workspaceRoot, userHooksJsonPath(options.home)));
+  } catch {
+    userMode = null;
+  }
+  return userMode;
 }
 
 /**
@@ -153,10 +210,16 @@ function detectHookInstallMode(workspaceRoot) {
  * Detects both legacy (`tokenprof hook <event>`) and new
  * (`… hook <event> --root <dir>`) command shapes via the tokenprof marker.
  */
-function uninstallHooks(workspaceRoot) {
-  const existing = readHooksJson(workspaceRoot);
+function uninstallHooks(workspaceRoot, options = {}) {
+  const hooksFile = options.hooksFile || hooksJsonPath(workspaceRoot);
+  let existing;
+  try {
+    existing = readHooksJson(workspaceRoot, hooksFile);
+  } catch (err) {
+    throw err;
+  }
   if (!existing || !existing.hooks) {
-    return { file: hooksJsonPath(workspaceRoot), removed: 0, missing: true };
+    return { file: hooksFile, removed: 0, missing: true, wrote: false };
   }
 
   let removed = 0;
@@ -177,14 +240,15 @@ function uninstallHooks(workspaceRoot) {
     }
   }
 
-  const file = writeHooksJson(workspaceRoot, existing);
-  return { file, removed, missing: false };
+  const written = writeHooksJson(workspaceRoot, existing, hooksFile);
+  return { file: written.file, removed, missing: false, wrote: written.wrote };
 }
 
 module.exports = {
   HOOK_EVENTS,
   TOKENPROF_MARKER,
   hooksJsonPath,
+  userHooksJsonPath,
   buildHookCommand,
   shellQuote,
   isTokenprofHook,
@@ -194,5 +258,7 @@ module.exports = {
   installHooks,
   uninstallHooks,
   makeTeamHooks,
+  makeStableHooks,
   detectHookInstallMode,
+  hookModeFromData,
 };

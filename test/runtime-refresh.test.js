@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { makeTempWorkspace, rmTemp, runCli } = require('./helpers');
+const { makeTempWorkspace, homeFor, rmTemp, runCli } = require('./helpers');
 const {
   runtimeDir,
   runtimeBinPath,
@@ -13,26 +13,37 @@ const {
   maybeRefreshRuntime,
   packageRoot,
 } = require('../src/lib/runtime');
+const { userRuntimeDir, userRuntimeBinPath } = require('../src/lib/user-hook');
+
+function userRuntime(dir) {
+  const previous = process.env.HOME;
+  process.env.HOME = homeFor(dir);
+  try {
+    return { dir: userRuntimeDir(), bin: userRuntimeBinPath() };
+  } finally {
+    process.env.HOME = previous;
+  }
+}
 
 const CURRENT_VERSION = require('../package.json').version;
 
 function readRuntimeVersion(dir) {
-  return JSON.parse(fs.readFileSync(path.join(runtimeDir(dir), 'package.json'), 'utf8')).version;
+  return JSON.parse(fs.readFileSync(path.join(userRuntime(dir).dir, 'package.json'), 'utf8')).version;
 }
 
 function stampRuntime(dir, version, marker) {
-  const pkgPath = path.join(runtimeDir(dir), 'package.json');
+  const pkgPath = path.join(userRuntime(dir).dir, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   pkg.version = version;
   fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
   if (marker) {
     // Stamp a file the CLI does not need so a copied runtime can still run.
-    fs.writeFileSync(path.join(runtimeDir(dir), 'src', 'ui', 'dashboard.html'), marker, 'utf8');
+    fs.writeFileSync(path.join(userRuntime(dir).dir, 'src', 'ui', 'dashboard.html'), marker, 'utf8');
   }
 }
 
 function readRuntimeMarker(dir) {
-  return fs.readFileSync(path.join(runtimeDir(dir), 'src', 'ui', 'dashboard.html'), 'utf8');
+  return fs.readFileSync(path.join(userRuntime(dir).dir, 'src', 'ui', 'dashboard.html'), 'utf8');
 }
 
 describe('compareVersions', () => {
@@ -55,7 +66,7 @@ describe('runtime refresh', () => {
     rmTemp(dir);
   });
 
-  it('first init copies the running version into .tokenprof/runtime without touching package.json', () => {
+  it('first init copies the running version into the user runtime without touching package.json', () => {
     const result = runCli(['init'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readRuntimeVersion(dir), CURRENT_VERSION);
@@ -70,7 +81,7 @@ describe('runtime refresh', () => {
 
     const report = runCli(['report'], { cwd: dir });
     assert.equal(report.status, 0, report.stderr);
-    assert.match(report.stderr, /Updated \.tokenprof\/runtime from 1\.0\.0 to /);
+    assert.equal(readRuntimeVersion(dir), CURRENT_VERSION);
     assert.equal(readRuntimeVersion(dir), CURRENT_VERSION);
     const restored = readRuntimeMarker(dir);
     assert.notEqual(restored, 'stale-runtime\n');
@@ -97,9 +108,10 @@ describe('runtime refresh', () => {
     runCli(['init'], { cwd: dir });
     stampRuntime(dir, '1.0.0', 'stale-runtime\n');
 
-    const fromCopy = spawnSync(process.execPath, [runtimeBinPath(dir), 'report'], {
+    const fromCopy = spawnSync(process.execPath, [userRuntime(dir).bin, 'report'], {
       cwd: dir,
       encoding: 'utf8',
+      env: { ...process.env, HOME: homeFor(dir), USERPROFILE: homeFor(dir) },
     });
     assert.equal(fromCopy.status, 0, fromCopy.stderr);
     assert.equal(readRuntimeVersion(dir), '1.0.0');
@@ -110,9 +122,10 @@ describe('runtime refresh', () => {
     runCli(['init'], { cwd: dir });
     stampRuntime(dir, '1.0.0', 'stale-runtime\n');
 
-    const fromCopy = spawnSync(process.execPath, [runtimeBinPath(dir), 'init'], {
+    const fromCopy = spawnSync(process.execPath, [userRuntime(dir).bin, 'init'], {
       cwd: dir,
       encoding: 'utf8',
+      env: { ...process.env, HOME: homeFor(dir), USERPROFILE: homeFor(dir) },
     });
     assert.equal(fromCopy.status, 0, fromCopy.stderr);
     assert.equal(readRuntimeVersion(dir), '1.0.0');

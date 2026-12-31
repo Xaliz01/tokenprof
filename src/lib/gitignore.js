@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const TOKENPROF_ENTRY = '.tokenprof/';
 const HOOKS_ENTRY = '.cursor/hooks.json';
-const GITIGNORE_ENTRIES = [TOKENPROF_ENTRY, HOOKS_ENTRY];
+const GITIGNORE_ENTRIES = [TOKENPROF_ENTRY];
 const TEAM_GITIGNORE_ENTRIES = [
   '.tokenprof/sessions.jsonl',
   '.tokenprof/annotations.json',
@@ -102,6 +102,30 @@ function ensureTeamGitignore(workspaceRoot) {
   };
 }
 
+function removeTeamGitignoreEntries(workspaceRoot) {
+  const gitignorePath = path.join(workspaceRoot, '.gitignore');
+  if (!fs.existsSync(gitignorePath)) {
+    return { path: gitignorePath, updated: false, removed: [] };
+  }
+  const content = fs.readFileSync(gitignorePath, 'utf8');
+  const drop = new Set(TEAM_GITIGNORE_ENTRIES.map((entry) => normalizeIgnoreEntry(entry)));
+  const removed = [];
+  const kept = [];
+  for (const line of String(content).split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed && !trimmed.startsWith('#') && drop.has(normalizeIgnoreEntry(trimmed))) {
+      removed.push(trimmed);
+      continue;
+    }
+    kept.push(line);
+  }
+  if (!removed.length) return { path: gitignorePath, updated: false, removed: [] };
+  let next = kept.join('\n');
+  if (content.endsWith('\n') && !next.endsWith('\n')) next += '\n';
+  fs.writeFileSync(gitignorePath, next, 'utf8');
+  return { path: gitignorePath, updated: true, removed };
+}
+
 function hasTokenprofEntry(content) {
   return hasIgnoreEntry(content, TOKENPROF_ENTRY);
 }
@@ -146,4 +170,5 @@ module.exports = {
   GITIGNORE_ENTRIES,
   TEAM_GITIGNORE_ENTRIES,
   ensureTeamGitignore,
+  removeTeamGitignoreEntries,
 };

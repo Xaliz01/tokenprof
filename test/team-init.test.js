@@ -9,7 +9,7 @@ const { makeTempWorkspace, rmTemp, runCli } = require('./helpers');
 const { detectPackageManager, installCommand } = require('../src/lib/package-manager');
 const { resolveInitMode } = require('../src/commands/init');
 const { readHooksJson } = require('../src/lib/hooks');
-const { teamHookPath } = require('../src/lib/team-hook');
+const { teamHookCommand, teamHookPath } = require('../src/lib/team-hook');
 const { readEvents } = require('../src/lib/storage');
 const { lookupPricing, setPricingOverrides } = require('../src/lib/pricing');
 
@@ -100,12 +100,10 @@ describe('team init / uninstall', () => {
     assert.doesNotMatch(result.stdout, /ignore .*!\.tokenprof\/config\.json/);
 
     const hooks = readHooksJson(dir);
-    assert.equal(hooks.hooks.postToolUse[0].command, 'node .cursor/tokenprof-hook.js postToolUse');
-    assert.equal(hooks.hooks.subagentStart[0].command, 'node .cursor/tokenprof-hook.js subagentStart');
-    assert.ok(fs.existsSync(teamHookPath(dir)));
-    const wrapper = fs.readFileSync(teamHookPath(dir), 'utf8');
-    assert.match(wrapper, /node_modules/);
-    assert.match(wrapper, /process\.exit\(0\)/);
+    assert.equal(hooks.hooks.postToolUse[0].command, teamHookCommand());
+    assert.equal(hooks.hooks.subagentStart[0].command, teamHookCommand());
+    assert.equal(fs.existsSync(teamHookPath(dir)), false);
+    assert.doesNotMatch(teamHookCommand(), /\/Users\/|\/home\/|tokenprof@/);
 
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
     assert.equal(pkg.devDependencies.tokenprof, require('../package.json').version);
@@ -132,18 +130,18 @@ describe('team init / uninstall', () => {
 
   it('no-ops when node_modules/tokenprof is missing', () => {
     runCli(['init', '--mode', 'team'], { cwd: dir });
-    const hook = spawnSync(process.execPath, [teamHookPath(dir), 'postToolUse'], {
+    const hook = spawnSync('sh', ['-c', teamHookCommand()], {
       cwd: dir,
-      input: JSON.stringify({ conversation_id: 'sess-missing', tool_name: 'Read' }),
+      input: JSON.stringify({ hook_event_name: 'postToolUse', conversation_id: 'sess-missing', tool_name: 'Read', workspace_roots: [dir] }),
       encoding: 'utf8',
     });
     assert.equal(hook.status, 0, hook.stderr);
     assert.equal(hook.stdout, '');
     assert.equal(readEvents(dir).length, 0);
 
-    const start = spawnSync(process.execPath, [teamHookPath(dir), 'subagentStart'], {
+    const start = spawnSync('sh', ['-c', teamHookCommand()], {
       cwd: dir,
-      input: '{}',
+      input: JSON.stringify({ hook_event_name: 'subagentStart', workspace_roots: [dir] }),
       encoding: 'utf8',
     });
     assert.equal(start.status, 0, start.stderr);
@@ -161,19 +159,19 @@ describe('team init / uninstall', () => {
     const hooks = readHooksJson(dir);
     const commands = hooks.hooks.postToolUse.map((entry) => entry.command);
     assert.equal(commands.length, 1);
-    assert.equal(commands[0], 'node .cursor/tokenprof-hook.js postToolUse');
+    assert.equal(commands[0], teamHookCommand());
     assert.match(team.stdout + team.stderr, /Personal tokenprof hooks|mode:\s+team/);
   });
 
-  it('uninstalls team hooks, wrapper, and the devDependency entry', () => {
+  it('uninstalls team hooks and prints the package-manager removal command', () => {
     runCli(['init', '--mode', 'team'], { cwd: dir });
+    const before = fs.readFileSync(path.join(dir, 'package.json'));
     const result = runCli(['uninstall'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
     const hooks = readHooksJson(dir);
     assert.equal(hooks.hooks.postToolUse, undefined);
-    assert.equal(fs.existsSync(teamHookPath(dir)), false);
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-    assert.equal(pkg.devDependencies, undefined);
+    assert.match(result.stdout, /pnpm remove -D tokenprof/);
+    assert.deepEqual(fs.readFileSync(path.join(dir, 'package.json')), before);
   });
 
   it('uninstalls personal hooks without touching package.json', () => {

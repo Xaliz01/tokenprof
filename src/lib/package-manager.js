@@ -36,6 +36,27 @@ function installArgv(manager, version) {
   return { command: 'npm', args: ['install', '--save-dev', spec] };
 }
 
+function removeCommand(manager) {
+  if (manager === 'pnpm') return 'pnpm remove -D tokenprof';
+  if (manager === 'yarn') return 'yarn remove tokenprof';
+  if (manager === 'bun') return 'bun remove tokenprof';
+  return 'npm uninstall -D tokenprof';
+}
+
+function removeArgv(manager) {
+  if (manager === 'pnpm') return { command: 'pnpm', args: ['remove', '-D', 'tokenprof'] };
+  if (manager === 'yarn') return { command: 'yarn', args: ['remove', 'tokenprof'] };
+  if (manager === 'bun') return { command: 'bun', args: ['remove', 'tokenprof'] };
+  return { command: 'npm', args: ['uninstall', '-D', 'tokenprof'] };
+}
+
+function hasTokenprofDependency(workspaceRoot) {
+  const { data } = readPackageJson(workspaceRoot);
+  if (!data || typeof data !== 'object') return false;
+  const groups = [data.devDependencies, data.dependencies, data.optionalDependencies];
+  return groups.some((group) => group && group.tokenprof != null);
+}
+
 function readPackageJson(workspaceRoot) {
   const file = path.join(workspaceRoot, 'package.json');
   if (!fs.existsSync(file)) return { file, data: null };
@@ -83,6 +104,9 @@ module.exports = {
   detectPackageManager,
   installCommand,
   installArgv,
+  removeCommand,
+  removeArgv,
+  hasTokenprofDependency,
   pinTokenprofDevDependency,
   removeTokenprofDevDependency,
   readPackageJson,

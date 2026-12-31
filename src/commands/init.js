@@ -1,23 +1,50 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { resolveWorkspaceRoot } = require('../lib/workspace');
-const { installHooks, buildHookCommand, detectHookInstallMode } = require('../lib/hooks');
+const {
+  installHooks,
+  uninstallHooks,
+  detectHookInstallMode,
+  hooksJsonPath,
+  userHooksJsonPath,
+  readHooksJson,
+} = require('../lib/hooks');
 const { installClaudeHooks } = require('../lib/claude-hooks');
-const { ensureGitignore } = require('../lib/gitignore');
+const { ensureGitignore, removeTeamGitignoreEntries } = require('../lib/gitignore');
 const { ensureTokenprofDir } = require('../lib/storage');
-const { installRuntime, packageRoot, packageVersion } = require('../lib/runtime');
+const { installRuntimeAt, packageRoot, packageVersion, runtimeDir } = require('../lib/runtime');
 const {
   detectPackageManager,
   installCommand,
   installArgv,
+  removeCommand,
+  removeArgv,
+  hasTokenprofDependency,
   pinTokenprofDevDependency,
 } = require('../lib/package-manager');
-const { writeTeamHook } = require('../lib/team-hook');
-const { stdinIsTty, promptInitMode, promptYesNo } = require('../lib/prompt');
+const { removeLegacyTeamHooks, teamHookCommand, legacyTeamHookPaths } = require('../lib/team-hook');
+const {
+  writeUserHook,
+  userHookCommand,
+  userRuntimeDir,
+  userRuntimeBinPath,
+  userHookPath,
+  removeUserHook,
+} = require('../lib/user-hook');
+const { canPrompt, promptInitMode, promptYesNo, closePrompt } = require('../lib/prompt');
 
 async function initCommand(args) {
+  try {
+    return await initCommandInner(args);
+  } finally {
+    closePrompt();
+  }
+}
+
+async function initCommandInner(args) {
   if (args.global && args.local) {
     throw new Error('init --global cannot be combined with --local');
   }
@@ -39,18 +66,114 @@ async function resolveInitMode(args) {
     return mode;
   }
   if (args.yes) return 'personal';
-  if (!stdinIsTty()) return 'personal';
+  if (!canPrompt()) return 'personal';
   return promptInitMode();
 }
 
-async function initPersonal(args, workspaceRoot) {
-  ensureTokenprofDir(workspaceRoot);
+function personalSetupPresent(workspaceRoot) {
+  const userMode = detectUserPersonal(workspaceRoot);
+  const projectMode = detectProjectMode(workspaceRoot);
+  const repoRuntime = fs.existsSync(path.join(runtimeDir(workspaceRoot), 'bin', 'tokenprof.js'));
+  return Boolean(userMode || projectMode === 'personal' || repoRuntime || fs.existsSync(userRuntimeBinPath()));
+}
 
+function detectProjectMode(workspaceRoot) {
+  try {
+    const data = readHooksJson(workspaceRoot);
+    if (!data || !data.hooks) return null;
+    for (const entries of Object.values(data.hooks)) {
+      if (!Array.isArray(entries)) continue;
+      const hook = entries.find((entry) => String(entry && entry.command || '').includes('tokenprof'));
+      if (!hook) continue;
+      const command = String(hook.command || '');
+      if (
+        command.includes('tokenprof-hook.js') ||
+        command.includes('--input-type=commonjs') ||
+        command.includes('tokenprof/bin/tokenprof.js')
+      ) {
+        return 'team';
+      }
+      return 'personal';
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function detectUserPersonal() {
+  try {
+    const data = readHooksJson(null, userHooksJsonPath());
+    if (!data || !data.hooks) return false;
+    return Object.values(data.hooks).some(
+      (entries) => Array.isArray(entries) && entries.some((entry) => String(entry && entry.command || '').includes('tokenprof'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function teamSetupPresent(workspaceRoot) {
+  return (
+    detectProjectMode(workspaceRoot) === 'team' ||
+    legacyTeamHookPaths(workspaceRoot).some((file) => fs.existsSync(file)) ||
+    hasTokenprofDependency(workspaceRoot)
+  );
+}
+
+async function confirmOrPrint(args, question, commands) {
+  if (args.yes) return true;
+  if (canPrompt()) return promptYesNo(question);
+  process.stdout.write(
+    ['Confirmation required. Re-run with --yes, or run:', ...commands.map((line) => `  ${line}`), ''].join('\n')
+  );
+  return false;
+}
+
+async function initPersonal(args, workspaceRoot) {
+  if (teamSetupPresent(workspaceRoot)) {
+    const manager = detectPackageManager(workspaceRoot);
+    const remove = removeCommand(manager);
+    const ok = await confirmOrPrint(
+      args,
+      'This repo has a shared team tokenprof setup. Remove it and switch to personal hooks?',
+      [
+        'tokenprof init --mode personal --yes',
+        remove,
+      ]
+    );
+    if (!ok) {
+      process.stdout.write('Left the team setup unchanged.\n');
+      return;
+    }
+    const removedHooks = uninstallHooks(workspaceRoot);
+    const removedFiles = removeLegacyTeamHooks(workspaceRoot);
+    const gi = removeTeamGitignoreEntries(workspaceRoot);
+    process.stdout.write(
+      [
+        'Removed shared team tokenprof setup:',
+        removedHooks.removed ? `  hooks: ${removedHooks.removed} from ${removedHooks.file}` : null,
+        ...removedFiles.map((file) => `  wrapper: ${file}`),
+        gi.removed.length ? `  gitignore: ${gi.removed.join(', ')}` : null,
+        '',
+      ]
+        .filter((line) => line != null)
+        .join('\n')
+    );
+    if (hasTokenprofDependency(workspaceRoot)) {
+      const removedDep = runPackageManager(removeArgv(manager), workspaceRoot);
+      if (removedDep) process.stdout.write(`Removed tokenprof with \`${remove}\`.\n`);
+      else process.stdout.write(`Could not run \`${remove}\`. Run it yourself so the lockfile is updated.\n`);
+    }
+  }
+
+  ensureTokenprofDir(workspaceRoot);
   const adapter = args.adapter || 'cursor';
-  const resolved = resolveInitCommand(args, workspaceRoot);
 
   if (adapter === 'claude-code') {
-    const result = installClaudeHooks(workspaceRoot, { command: resolved.command });
+    const runtimeBin = installRuntimeAt(userRuntimeDir(), packageRoot());
+    const command = args.command || `${process.execPath} ${runtimeBin} hook`;
+    const result = installClaudeHooks(workspaceRoot, { command });
     const gi = ensureGitignore(workspaceRoot);
     process.stdout.write(
       [
@@ -58,8 +181,7 @@ async function initPersonal(args, workspaceRoot) {
         `  mode:    personal`,
         `  version: ${packageVersion()}`,
         `  command: ${result.command} <event> --adapter claude-code --root <dir>`,
-        resolved.runtime ? `  runtime: ${resolved.runtime}` : null,
-        `  events:  ${result.events.join(', ')}`,
+        `  runtime: ${userRuntimeDir()}`,
         gitignoreMessage(gi),
         'Or import existing transcripts with: tokenprof ingest --adapter claude-code',
         '',
@@ -73,13 +195,30 @@ async function initPersonal(args, workspaceRoot) {
     throw new Error('init --adapter must be cursor or claude-code. Use tokenprof ingest for Codex.');
   }
 
-  const result = installHooks(workspaceRoot, {
-    global: Boolean(args.global),
-    command: resolved.commandOverride,
-    binPath: resolved.binPath,
-    nodePath: process.execPath,
-  });
+  // Legacy personal installs wrote machine-local hooks into the workspace file.
+  // Move them off that file so Cursor does not treat them as project hooks.
+  if (detectProjectMode(workspaceRoot) === 'personal') {
+    uninstallHooks(workspaceRoot);
+  }
 
+  let command;
+  let runtime = null;
+  if (args.command) {
+    command = args.command;
+  } else if (args.global) {
+    command = 'tokenprof hook';
+  } else {
+    const runtimeBin = installRuntimeAt(userRuntimeDir(), packageRoot());
+    writeUserHook({ runtimeBin });
+    command = userHookCommand();
+    runtime = userRuntimeDir();
+  }
+
+  const result = installHooks(workspaceRoot, {
+    mode: 'personal',
+    command,
+    hooksFile: userHooksJsonPath(),
+  });
   const gi = ensureGitignore(workspaceRoot);
 
   process.stdout.write(
@@ -87,12 +226,13 @@ async function initPersonal(args, workspaceRoot) {
       `Installed passive tokenprof hooks into ${result.file}`,
       `  mode:    personal`,
       `  version: ${packageVersion()}`,
-      `  command: ${result.command} <event> --root <dir>`,
-      resolved.runtime ? `  runtime: ${resolved.runtime}` : null,
-      `  root:    ${result.root}`,
+      `  command: ${result.command}`,
+      runtime ? `  runtime: ${runtime}` : null,
+      `  root:    ${workspaceRoot}`,
       `  events:  ${result.events.join(', ')}`,
       gitignoreMessage(gi),
       '',
+      'Personal hooks live in the user hooks file, not in the repository.',
       'Hooks are 100% passive — they never block or inject warnings into the agent.',
       'Run a coding session, then: tokenprof report | inspect | advise',
       '',
@@ -108,35 +248,55 @@ async function initTeam(args, workspaceRoot) {
     throw new Error('team mode currently installs Cursor hooks. Use --mode personal for Claude Code.');
   }
 
-  ensureTokenprofDir(workspaceRoot);
-  const existingMode = detectHookInstallMode(workspaceRoot);
-  if (existingMode === 'personal') {
-    process.stdout.write(
-      'Personal tokenprof hooks are already installed. Switching to team mode replaces them so sessions are not recorded twice.\n'
+  const personalOutside = detectUserPersonal() || fs.existsSync(userHookPath()) || fs.existsSync(userRuntimeBinPath());
+  const personalInside = detectProjectMode(workspaceRoot) === 'personal' || fs.existsSync(path.join(runtimeDir(workspaceRoot), 'bin', 'tokenprof.js'));
+  if (personalOutside || personalInside) {
+    const commands = ['tokenprof init --mode team --yes'];
+    const ok = await confirmOrPrint(
+      args,
+      personalOutside
+        ? 'Personal tokenprof hooks are installed for this user, outside the repo. Remove them and switch to team hooks?'
+        : 'Personal tokenprof hooks are already installed. Replace them with team hooks?',
+      commands
     );
-    if (!args.yes && stdinIsTty()) {
-      const migrate = await promptYesNo('Replace personal hooks with team hooks?');
-      if (!migrate) {
-        process.stdout.write('Left personal hooks unchanged.\n');
-        return;
-      }
+    if (!ok) {
+      process.stdout.write('Left personal hooks unchanged.\n');
+      return;
     }
+  }
+
+  ensureTokenprofDir(workspaceRoot);
+  const removed = [];
+  if (detectProjectMode(workspaceRoot) === 'personal') {
+    const result = uninstallHooks(workspaceRoot);
+    if (result.removed) removed.push(`${result.removed} personal hook(s) from ${result.file}`);
+  }
+  if (personalOutside) {
+    const userResult = uninstallHooks(workspaceRoot, { hooksFile: userHooksJsonPath() });
+    if (userResult.removed) removed.push(`${userResult.removed} user hook(s) from ${userResult.file}`);
+    const wrapper = removeUserHook();
+    if (wrapper.removed) removed.push(wrapper.file);
+  }
+  const repoRuntime = runtimeDir(workspaceRoot);
+  if (fs.existsSync(repoRuntime)) {
+    fs.rmSync(repoRuntime, { recursive: true, force: true });
+    removed.push(repoRuntime);
   }
 
   const version = packageVersion();
   const manager = detectPackageManager(workspaceRoot);
   const pinned = pinTokenprofDevDependency(workspaceRoot, version);
-  const hookFile = writeTeamHook(workspaceRoot);
-  const result = installHooks(workspaceRoot, { mode: 'team' });
+  const migrated = removeLegacyTeamHooks(workspaceRoot);
+  const result = installHooks(workspaceRoot, { mode: 'team', command: teamHookCommand() });
   const gi = ensureGitignore(workspaceRoot, { mode: 'team' });
   const command = installCommand(manager, version);
 
   let installed = false;
   if (args.yes) {
-    installed = runPackageInstall(manager, version, workspaceRoot);
-  } else if (stdinIsTty()) {
+    installed = runPackageManager(installArgv(manager, version), workspaceRoot);
+  } else if (canPrompt()) {
     const runNow = await promptYesNo(`Run \`${command}\` now?`);
-    if (runNow) installed = runPackageInstall(manager, version, workspaceRoot);
+    if (runNow) installed = runPackageManager(installArgv(manager, version), workspaceRoot);
   }
 
   process.stdout.write(
@@ -144,20 +304,22 @@ async function initTeam(args, workspaceRoot) {
       `Installed team tokenprof hooks into ${result.file}`,
       `  mode:    team`,
       `  version: ${version}`,
-      `  command: ${result.command} <event>`,
-      `  wrapper: ${hookFile}`,
+      `  command: ${result.command}`,
       `  package: ${pinned.file} (devDependency tokenprof@${version})`,
       `  manager: ${manager}`,
       `  events:  ${result.events.join(', ')}`,
       gitignoreMessage(gi),
-      existingMode === 'personal' ? '  migrated: personal hooks were replaced' : null,
+      migrated.length ? `  migrated: removed ${migrated.join(', ')}` : null,
+      removed.length ? `  removed personal setup: ${removed.join(', ')}` : null,
       '',
       'tokenprof itself does not use the network. Install the pinned package with:',
       `  ${command}`,
       installed ? 'Package manager install finished.' : 'Run that command before teammates start a coding session.',
-      'If node_modules/tokenprof is missing, the committed hook exits 0 and records nothing.',
-      'Commit .cursor/hooks.json, .cursor/tokenprof-hook.js, package.json, and the lockfile.',
+      'If node_modules/tokenprof is missing, the hook exits 0 and records nothing.',
+      'Cursor asks once to approve project hooks from .cursor/hooks.json. The team command stays the same on every machine, so Cursor does not need to ask again unless that file changes.',
+      'Commit .cursor/hooks.json, package.json, and the lockfile.',
       'Keep .tokenprof/sessions.jsonl, annotations, and reports private.',
+      'Recorded sessions stay in .tokenprof/.',
       '',
     ]
       .filter((line) => line != null)
@@ -165,44 +327,12 @@ async function initTeam(args, workspaceRoot) {
   );
 }
 
-function runPackageInstall(manager, version, workspaceRoot) {
-  const spec = installArgv(manager, version);
+function runPackageManager(spec, workspaceRoot) {
   const result = spawnSync(spec.command, spec.args, {
     cwd: workspaceRoot,
     stdio: 'inherit',
   });
   return result.status === 0;
-}
-
-function resolveInitCommand(args, workspaceRoot) {
-  if (args.command) {
-    return {
-      command: args.command,
-      commandOverride: args.command,
-      binPath: path.resolve(__dirname, '../../bin/tokenprof.js'),
-      runtime: null,
-    };
-  }
-
-  if (args.global) {
-    return {
-      command: 'tokenprof hook',
-      commandOverride: null,
-      binPath: path.resolve(__dirname, '../../bin/tokenprof.js'),
-      runtime: null,
-    };
-  }
-
-  const binPath = installRuntime(workspaceRoot, packageRoot());
-  return {
-    command: buildHookCommand({
-      binPath,
-      nodePath: process.execPath,
-    }),
-    commandOverride: null,
-    binPath,
-    runtime: path.dirname(path.dirname(binPath)),
-  };
 }
 
 function gitignoreMessage(gi) {
@@ -223,4 +353,4 @@ function gitignoreMessage(gi) {
   return `${gi.entries.join(' and ')} already ignored in ${gi.path}`;
 }
 
-module.exports = { initCommand, resolveInitMode };
+module.exports = { initCommand, resolveInitMode, teamSetupPresent, personalSetupPresent };

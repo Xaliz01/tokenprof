@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { initCommand } = require('./commands/init');
 const { uninstallCommand } = require('./commands/uninstall');
@@ -14,6 +15,8 @@ const { benchCommand } = require('./commands/bench');
 const { ingestCommand } = require('./commands/ingest');
 const { auditCommand } = require('./commands/audit');
 const { updateCommand } = require('./commands/update');
+const { doctorCommand } = require('./commands/doctor');
+const { closePrompt } = require('./lib/prompt');
 const { resolveWorkspaceRoot } = require('./lib/workspace');
 const { applyWorkspaceConfig } = require('./lib/config');
 const { maybeRefreshRuntime, refreshRuntimeMessage } = require('./lib/runtime');
@@ -37,7 +40,8 @@ const USAGE = `tokenprof — local-first token profiler for AI coding agents
 Usage:
   tokenprof init [--mode personal|team] [--yes] [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
   tokenprof update [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
-  tokenprof uninstall [--adapter cursor|claude-code]
+  tokenprof uninstall [--yes] [--adapter cursor|claude-code]
+  tokenprof doctor [--root <path>]
   tokenprof ingest [--adapter claude-code|codex]
   tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]
@@ -52,7 +56,7 @@ Usage:
 
 Options:
   --mode <name>    init: personal (default) or team
-  --yes            init: skip prompts; team mode may run the package manager
+  --yes            init/uninstall: skip prompts; may run the package manager
   --local          Alias for the default pinned install (kept for compatibility)
   --global         Install hooks as "tokenprof hook" (requires tokenprof on PATH)
   --command <cmd>  Custom hook invocation command (overrides --local/--global)
@@ -84,6 +88,14 @@ Options:
 `;
 
 async function run(argv) {
+  try {
+    return await runInner(argv);
+  } finally {
+    closePrompt();
+  }
+}
+
+async function runInner(argv) {
   if (!argv.length || argv[0] === '-h' || argv[0] === '--help' || argv[0] === 'help') {
     process.stdout.write(USAGE);
     return;
@@ -105,6 +117,8 @@ async function run(argv) {
       return updateCommand(parseArgs(rest));
     case 'uninstall':
       return runUserCommand('uninstall', parseArgs(rest), uninstallCommand);
+    case 'doctor':
+      return runUserCommand('doctor', parseArgs(rest), doctorCommand);
     case 'hook':
       return hookCommand(rest);
     case 'report':
@@ -177,6 +191,23 @@ function refreshCopiedRuntime(command, args) {
   const result = maybeRefreshRuntime(workspaceRoot);
   const message = refreshRuntimeMessage(result);
   if (message) process.stderr.write(`${message}\n`);
+  refreshUserRuntime();
+}
+
+function refreshUserRuntime() {
+  const { userRuntimeDir, userRuntimeBinPath } = require('./lib/user-hook');
+  const { installRuntimeAt, packageRoot, packageVersion, compareVersions } = require('./lib/runtime');
+  const bin = userRuntimeBinPath();
+  if (!fs.existsSync(bin)) return;
+  let copied = null;
+  try {
+    copied = JSON.parse(fs.readFileSync(path.join(userRuntimeDir(), 'package.json'), 'utf8')).version;
+  } catch {
+    copied = null;
+  }
+  const running = packageVersion();
+  if (copied && compareVersions(running, copied) <= 0) return;
+  installRuntimeAt(userRuntimeDir(), packageRoot());
 }
 
 /**

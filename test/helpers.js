@@ -6,22 +6,37 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const BIN = path.resolve(__dirname, '../bin/tokenprof.js');
+const homes = new Map();
 
 function makeTempWorkspace(prefix = 'tokenprof-test-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const home = path.join(dir, '.home');
+  fs.mkdirSync(home, { recursive: true });
+  homes.set(dir, home);
   return dir;
 }
 
+function homeFor(dir) {
+  if (homes.has(dir)) return homes.get(dir);
+  const home = path.join(dir, '.home');
+  fs.mkdirSync(home, { recursive: true });
+  homes.set(dir, home);
+  return home;
+}
+
 function rmTemp(dir) {
+  homes.delete(dir);
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
 function runCli(args, options = {}) {
+  const cwd = options.cwd || process.cwd();
+  const home = (options.env && options.env.HOME) || options.home || (options.cwd ? homeFor(options.cwd) : process.env.HOME);
   const result = spawnSync(process.execPath, [BIN, ...args], {
-    cwd: options.cwd || process.cwd(),
+    cwd,
     input: options.input,
     encoding: 'utf8',
-    env: { ...process.env, ...(options.env || {}) },
+    env: { ...process.env, HOME: home, USERPROFILE: home, ...(options.env || {}) },
   });
   return {
     status: result.status,
@@ -229,6 +244,7 @@ function sampleSessionB() {
 module.exports = {
   BIN,
   makeTempWorkspace,
+  homeFor,
   rmTemp,
   runCli,
   writeSessions,

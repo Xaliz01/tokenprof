@@ -26,11 +26,11 @@ npx tokenprof init
 
 By default this is a **Personal** install: tokenprof is not added to the profiled repo's `package.json`.
 
-This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `afterAgentResponse`, `stop`, `preCompact`, `subagentStart`, `subagentStop`) and adds `.tokenprof/` plus `.cursor/hooks.json` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`).
+Personal mode writes Cursor hooks to `~/.cursor/hooks.json` and never writes the repository `.cursor/hooks.json`. It records `postToolUse`, `afterShellExecution`, `afterAgentResponse`, `stop`, `preCompact`, `subagentStart`, and `subagentStop`, and adds `.tokenprof/` to `.gitignore`. The user hook resolves the workspace from the hook payload, so multi-root windows still record into the matching repo.
 
 When stdin is a TTY, `init` asks for Personal (default) or Team. Use `--mode personal|team` and `--yes` for scripts. A non-TTY `init` without `--mode` stays Personal.
 
-By default, `init` copies tokenprof into `.tokenprof/runtime/` and pins `process.execPath` plus that copy in every hook command. Cursor runs hooks outside your interactive shell, so a `PATH` lookup for `tokenprof` or `node` is unreliable after `npx`, nvm, or fnm. The copied runtime keeps hooks working after the npx cache is cleaned. `--local` remains an alias for this pinned install.
+By default, personal `init` copies tokenprof into `~/.cursor/tokenprof/runtime/` and pins `process.execPath` plus a user-level `.cjs` hook. Cursor runs hooks outside your interactive shell, so a `PATH` lookup for `tokenprof` or `node` is unreliable after `npx`, nvm, or fnm. The copied runtime keeps hooks working after the npx cache is cleaned. `--local` remains an alias for this pinned install.
 
 Optional installs:
 
@@ -81,22 +81,26 @@ npx tokenprof uninstall
 ```bash
 npx tokenprof init --mode team
 # then run the printed install command, for example:
-npm install --save-dev tokenprof@2.1.1
+npm install --save-dev tokenprof@2.1.2
 ```
 
-Team mode pins the current tokenprof version in `devDependencies` and writes shareable Cursor hooks that call `node .cursor/tokenprof-hook.js <event>`. That wrapper runs `node_modules/tokenprof` when it is installed. If `node_modules/tokenprof` is missing, the hook exits 0 and records nothing, so a teammate who has not installed yet is not blocked.
+Team mode pins the current tokenprof version in `devDependencies` and writes one stable project hook command for every event. The command is a `node -e` script, so it stays CommonJS when the repo `"type"` is `"module"`, and it resolves `tokenprof` through the package layout, including a pnpm symlink. No hook script is committed, so a typed ESLint config does not need an ignore for tokenprof. If `node_modules/tokenprof` is missing, the hook exits 0 and records nothing, so a teammate who has not installed yet is not blocked.
+
+Cursor asks once: `Run hook command from this workspace?` That prompt is Cursor approving project hooks from `.cursor/hooks.json`. It asks again when that file or its commands change. Team commands contain no absolute paths, user names, versions, or timestamps, and a second `init` leaves `.cursor/hooks.json` unchanged, so Cursor does not need to ask again. Personal hooks live in the user hooks file and do not use that workspace prompt.
 
 tokenprof itself stays local and does not call the network. It detects npm, pnpm, yarn, or bun from the lockfile and prints the exact install command. It runs that command only after you confirm, or when you pass `--yes`.
 
-**Commit:** `.cursor/hooks.json`, `.cursor/tokenprof-hook.js`, `package.json`, the lockfile, and optionally `.tokenprof/config.json`.
+**Commit:** `.cursor/hooks.json`, `package.json`, the lockfile, and optionally `.tokenprof/config.json`.
 
 **Keep private:** `.tokenprof/sessions.jsonl`, `.tokenprof/annotations.json`, `.tokenprof/reports/`, and `.tokenprof/runtime/`.
 
 `.tokenprof/config.json` can set `"redact": true` and `pricing` overrides keyed by model id (`input`, `output`, `cacheRead`, `cacheWrite`, USD per 1M tokens).
 
-If Personal hooks are already installed, Team init replaces them so the same session is not recorded twice.
+If Personal hooks are already installed, Team init asks before removing them, including user-level hooks outside the repo, so the same session is not recorded twice. Personal init in a repo that already has the team setup asks before removing the shared hooks and the `tokenprof` dependency.
 
-`tokenprof uninstall` removes Personal or Team hooks. Team uninstall also deletes the wrapper and the `tokenprof` devDependency entry. Session files are left in place.
+`tokenprof uninstall` removes Personal or Team hooks. Team uninstall removes `tokenprof` with the detected package manager after confirmation or `--yes`, so the lockfile is updated too. Without a TTY and without `--yes`, it prints the exact command. Session files are left in place.
+
+`tokenprof doctor` reports the install mode, user and project hook files, package resolution, Node path, the last hook event, and where sessions are written.
 
 ## Commands
 
@@ -359,8 +363,8 @@ When `input_tokens >= cache_read_input_tokens` (Cursor stop-hook style), `input_
 ## Privacy & local-first
 
 - Data stays in `.tokenprof/sessions.jsonl` inside your repo workspace
-- Personal `init` gitignores `.tokenprof/` and `.cursor/hooks.json` because both contain machine-local paths
-- Team `init` commits the hook wrapper and `.cursor/hooks.json`, and gitignores session data while allowing `.tokenprof/config.json`
+- Personal `init` writes `~/.cursor/hooks.json` and gitignores `.tokenprof/`
+- Team `init` commits `.cursor/hooks.json`, and gitignores session data while allowing `.tokenprof/config.json`
 - `.claude/settings.json` is left tracked: Claude Code stores project settings there beside tokenprof hooks
 - Session data stays local. User-facing commands may ask the npm registry for the published tokenprof version; Cursor hooks do not. `tokenprof ui` itself stays offline
 - `tokenprof ui` binds to `127.0.0.1` only; `--redact` locks the local API against raw path leakage

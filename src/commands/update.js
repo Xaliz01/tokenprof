@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { resolveWorkspaceRoot } = require('../lib/workspace');
-const { readHooksJson, isTokenprofHook } = require('../lib/hooks');
+const { readHooksJson, isTokenprofHook, userHooksJsonPath } = require('../lib/hooks');
 const { claudeSettingsPath, isTokenprofClaudeHook } = require('../lib/claude-hooks');
 const { runtimeDir, runtimeBinPath, packageVersion, compareVersions } = require('../lib/runtime');
 const { fetchLatestVersion } = require('../lib/update-check');
@@ -83,12 +83,19 @@ async function applyLocalUpdate(args) {
 
   await initCommand(initArgs);
 
+  if (hadRuntime && fs.existsSync(runtimeBinPath(workspaceRoot))) {
+    const { installRuntime, packageRoot } = require('../lib/runtime');
+    installRuntime(workspaceRoot, packageRoot());
+  }
+
   const nextVersion = packageVersion();
   const lines = [`Updated tokenprof to ${nextVersion}`];
   if (initArgs.global) {
     lines.push('Hooks still call tokenprof from PATH (--global).');
   } else if (initArgs.command) {
     lines.push('Hooks still use the custom --command invocation.');
+  } else if (fs.existsSync(require('../lib/user-hook').userRuntimeBinPath())) {
+    lines.push('Cursor hooks keep using the user runtime.');
   } else if (fs.existsSync(runtimeBinPath(workspaceRoot))) {
     const copied = readCopiedVersion(workspaceRoot) || nextVersion;
     if (previousVersion && previousVersion !== copied) {
@@ -113,21 +120,21 @@ function detectInstall(workspaceRoot) {
 }
 
 function detectCursorInstall(workspaceRoot) {
-  let data;
-  try {
-    data = readHooksJson(workspaceRoot);
-  } catch {
-    data = null;
-  }
-  if (!data || !data.hooks) {
-    return { present: false, mode: 'runtime', adapter: 'cursor', command: null };
-  }
-
-  for (const entries of Object.values(data.hooks)) {
-    if (!Array.isArray(entries)) continue;
-    const hook = entries.find(isTokenprofHook);
-    if (!hook) continue;
-    return { present: true, adapter: 'cursor', ...classifyHookCommand(hook.command, workspaceRoot) };
+  const files = [null, userHooksJsonPath()];
+  for (const hooksFile of files) {
+    let data;
+    try {
+      data = hooksFile ? readHooksJson(workspaceRoot, hooksFile) : readHooksJson(workspaceRoot);
+    } catch {
+      data = null;
+    }
+    if (!data || !data.hooks) continue;
+    for (const entries of Object.values(data.hooks)) {
+      if (!Array.isArray(entries)) continue;
+      const hook = entries.find(isTokenprofHook);
+      if (!hook) continue;
+      return { present: true, adapter: 'cursor', ...classifyHookCommand(hook.command, workspaceRoot) };
+    }
   }
   return { present: false, mode: 'runtime', adapter: 'cursor', command: null };
 }
@@ -168,7 +175,11 @@ function classifyHookCommand(command, workspaceRoot) {
     return { mode: 'global', command: null };
   }
   const runtimeBin = runtimeBinPath(workspaceRoot);
-  if (cmd.includes('tokenprof-hook.js')) {
+  if (
+    cmd.includes('tokenprof-hook.js') ||
+    cmd.includes('--input-type=commonjs') ||
+    cmd.includes('tokenprof/bin/tokenprof.js')
+  ) {
     return { mode: 'team', command: null };
   }
   if (cmd.includes(runtimeBin) || cmd.includes('.tokenprof/runtime/')) {
