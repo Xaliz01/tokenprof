@@ -8,7 +8,6 @@ const { reportCommand } = require('./commands/report');
 const { inspectCommand } = require('./commands/inspect');
 const { compareCommand } = require('./commands/compare');
 const { adviseCommand } = require('./commands/advise');
-const { optimizeCommand } = require('./commands/optimize');
 const { uiCommand } = require('./commands/ui');
 const { markCommand, checkCommand } = require('./commands/mark');
 const { benchCommand } = require('./commands/bench');
@@ -28,7 +27,6 @@ const RUNTIME_REFRESH_COMMANDS = new Set([
   'bench',
   'ingest',
   'advise',
-  'optimize',
   'audit',
   'ui',
 ]);
@@ -47,9 +45,6 @@ Usage:
   tokenprof check <session-id> --task <id> --check "<command>"
   tokenprof bench <init|record|report> [session-id] [--task <id>] [--json]
   tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]
-  tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]
-  tokenprof optimize --check-rule <path> [--existing]
-  tokenprof optimize --verdict <before> <after> [--task <id>] [--json]
   tokenprof audit [dir] [--sessions <path>] [--copy] [--redact] [--json] [-o|--out [path]]
   tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
   tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
@@ -60,18 +55,14 @@ Options:
   --command <cmd>  Custom hook invocation command (overrides --local/--global)
   --adapter <id>   cursor (default), claude-code, or codex
   --root <dir>     Explicit workspace root for hook ingestion (embedded by init)
-  --task <id>      Task id for mark, check, compare, bench record, and optimize --verdict
+  --task <id>      Task id for mark, check, compare, and bench record
   --pass           mark: task succeeded
   --fail           mark: task failed
   --check <cmd>    check: command that exits 0 only when the task succeeded
   --require-success  compare: both sessions must be marked successful
   --last N         Number of recent sessions (default: 10)
-  --session <id>   optimize: target one session (id or prefix); else uses --last
-  --copy           optimize: copy the prompt to the system clipboard
-  --check-rule <path>  optimize: reject a generated rule that fails the quality bar
+  --copy           audit: copy the audit prompt to the system clipboard
   --sessions <path> audit: path to sessions.jsonl for cross-referencing (auto-reads .tokenprof/sessions.jsonl)
-  --existing       optimize --check-rule: length and scoping only, for a rule already in the repo
-  --verdict        optimize: success-gated GAIN / NO GAIN / INVALID for two sessions
   --redact         Anonymize paths, greps, and shell commands for safe sharing
   --md             Markdown output
   --json           JSON output
@@ -137,12 +128,6 @@ async function run(argv) {
       return runUserCommand('ingest', parseArgs(rest), ingestCommand);
     case 'advise':
       return runUserCommand('advise', parseArgs(rest), adviseCommand);
-    case 'optimize':
-      return runUserCommand(
-        'optimize',
-        parseArgs(rest, { positional: ['sessionId'] }),
-        optimizeCommand
-      );
     case 'audit':
       return runUserCommand('audit', parseArgs(rest), auditCommand);
     case 'ui':
@@ -203,7 +188,6 @@ function parseArgs(argv, options = {}) {
     copy: false,
     last: 10,
     command: null,
-    session: null,
     out: null,
     port: null,
     file: null,
@@ -213,9 +197,6 @@ function parseArgs(argv, options = {}) {
     check: null,
     requireSuccess: false,
     adapter: null,
-    checkRule: null,
-    verdict: false,
-    existing: false,
     sessions: null,
   };
 
@@ -284,10 +265,8 @@ function needsValue(key) {
     key === 'root' ||
     key === 'port' ||
     key === 'file' ||
-    key === 'session' ||
     key === 'task' ||
     key === 'check' ||
-    key === 'check-rule' ||
     key === 'sessions'
   );
 }
@@ -321,15 +300,6 @@ function assignFlag(result, key, value) {
     case 'require-success':
       result.requireSuccess = Boolean(value);
       break;
-    case 'verdict':
-      result.verdict = Boolean(value);
-      break;
-    case 'existing':
-      result.existing = Boolean(value);
-      break;
-    case 'check-rule':
-      result.checkRule = value === true ? true : String(value);
-      break;
     case 'task':
       result.task = String(value);
       break;
@@ -344,9 +314,6 @@ function assignFlag(result, key, value) {
       if (Number.isNaN(result.last) || result.last < 0) {
         throw new Error(`Invalid --last value: ${value}`);
       }
-      break;
-    case 'session':
-      result.session = String(value);
       break;
     case 'command':
       result.command = String(value);

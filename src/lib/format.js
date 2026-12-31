@@ -217,7 +217,17 @@ function formatInspect(analysis, options = {}) {
   lines.push(...formatSubagentCostEstimate(analysis, bullet));
   lines.push(bullet(formatTokenSummary(analysis.metrics)));
   lines.push(bullet(`Tool calls: ${analysis.total_tool_calls}`));
-  lines.push(bullet(`LLM turns: ${analysis.total_llm_turns || 0} (${analysis.turn_source || 'estimated'})`));
+  lines.push(
+    bullet(
+      `LLM turns: ${analysis.total_llm_turns || 0} (${analysis.turn_source_label || analysis.turn_source || 'estimated'})`
+    )
+  );
+  if (analysis.text_only_turns) {
+    lines.push(bullet(`Text-only assistant messages: ${analysis.text_only_turns}`));
+  }
+  if (analysis.turn_hint) {
+    lines.push(bullet(`Turn count note: ${analysis.turn_hint}`));
+  }
   if (analysis.compactions) {
     lines.push(bullet(`Compactions: ${analysis.compactions}`));
   }
@@ -358,6 +368,7 @@ function formatCompare(comparison, options = {}) {
       comparison.require_success ? 'Success gate: both sessions passed' : null,
       ...composition,
       comparison.estimate_note ? `Estimate: ${comparison.estimate_note}` : null,
+      comparison.turn_warning ? comparison.turn_warning : null,
       '',
       mdTable(headers, rows),
     ].filter((line) => line != null).join('\n');
@@ -371,6 +382,7 @@ function formatCompare(comparison, options = {}) {
     comparison.require_success ? 'Success gate: both sessions passed' : null,
     ...composition,
     comparison.estimate_note ? `Estimate: ${comparison.estimate_note}` : null,
+    comparison.turn_warning ? comparison.turn_warning : null,
     '',
     terminalTable(headers, rows, ['left', 'right', 'right', 'right', 'right']),
   ].filter((line) => line != null).join('\n');

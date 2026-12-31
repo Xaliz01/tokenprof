@@ -94,12 +94,6 @@ async function renderDashboard(uiData) {
           json: async () => uiData,
         });
       }
-      if (href.startsWith('/api/verdict')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({ status: 'invalid', reasons: [], drivers: [] }),
-        });
-      }
       return Promise.resolve({
         ok: true,
         json: async () => ({}),

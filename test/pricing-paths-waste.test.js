@@ -284,7 +284,7 @@ describe('waste impact estimates', () => {
     );
   });
 
-  it('groups parallel tool calls into LLM turns by timestamp gap', () => {
+  it('groups parallel tool calls into LLM turns by start-time window', () => {
     const base = Date.parse('2026-06-01T12:00:00.000Z');
     // Turn 0: 5 parallel reads within 2s; Turn 1: after a 5s gap; Turn 2: another gap
     const timestamps = [

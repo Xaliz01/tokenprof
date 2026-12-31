@@ -9,7 +9,6 @@ const {
   charsToTokens,
   resolveLocalFileChars,
   recordedReadChars,
-  groupToolCallsIntoTurns,
   remainingTurnsAfter,
   estimateContextReplayImpact,
   estimateRereadImpact,
@@ -20,6 +19,7 @@ const {
   formatImpactSuffix,
   impactSortKey,
 } = require('./waste-impact');
+const { resolveSessionTurns, turnSourceLabel, turnsAreEstimated } = require('./turns');
 const { classifyAuditPath, IGNORE_KINDS } = require('./audit');
 
 /** Read/Grep calls before the first Write become waste only above this floor. */
@@ -124,6 +124,11 @@ function resolvePromptTurnCount(analysis) {
   const metricTurns = Number(analysis?.measured_turn_count) || 0;
   const perGeneration = measuredTurnInputs(analysis).length;
   let turns = Math.max(recorded, metricTurns, perGeneration);
+  // Transcript and per-message generation ids already count real assistant
+  // rounds. Inflating those counts would understate tokens per turn.
+  if (analysis?.turn_source === 'transcript' || analysis?.turn_source === 'generation_id') {
+    return Math.max(recorded, 1);
+  }
   if (tools > 0 && (turns <= 0 || tools / turns > MAX_TOOLS_PER_TURN)) {
     turns = Math.max(turns, Math.ceil(tools / FALLBACK_BATCH_FACTOR));
   }
@@ -350,6 +355,10 @@ function analyzeSession(session, options = {}) {
     input_tokens_per_turn_raw: promptStats.tokens_per_turn,
     input_tokens_per_turn_reliable: promptStats.reliable,
     turn_source: activity.turn_source,
+    turn_source_label: activity.turn_source_label,
+    turn_confidence: activity.turn_confidence,
+    turn_hint: activity.turn_hint,
+    text_only_turns: activity.text_only_turns,
     turns: turnRows,
     compactions: (session.events || []).filter((event) => event.type === 'compact' || event.event === 'preCompact').length,
     tools: activity.tools,
@@ -381,7 +390,7 @@ function analyzeToolActivity(session, options = {}) {
   let explorationBefore = 0;
   let explorationAfter = 0;
   let totalToolCalls = 0;
-  const toolTimestamps = [];
+  const toolCalls = [];
 
   let idx = 0;
   const callGenerationIds = [];
@@ -403,7 +412,15 @@ function analyzeToolActivity(session, options = {}) {
     if (!isTool && !isShell) continue;
 
     totalToolCalls += 1;
-    toolTimestamps.push(event.ts || event.timestamp || null);
+    toolCalls.push({
+      ts: event.ts || event.timestamp || null,
+      duration_ms: event.duration_ms ?? event.duration ?? null,
+      generation_id: event.generation_id || null,
+      adapter: event.adapter || session.adapter || null,
+      child: isLinkedSubagentEvent(event),
+      source_conversation_id: event.source_conversation_id || null,
+      subagent_id: event.subagent_id || null,
+    });
     callGenerationIds.push(event.generation_id || null);
     const name = event.tool || event.tool_name || (isShell ? 'Shell' : 'Unknown');
     const category = isShell ? 'Shell' : toolCategory(name);
@@ -477,8 +494,8 @@ function analyzeToolActivity(session, options = {}) {
     idx += 1;
   }
 
-  // Prefer Cursor generation_id (one user turn). Fall back to timestamp batches.
-  const turns = groupSessionTurns(session, toolTimestamps, callGenerationIds);
+  const turns = resolveSessionTurns(session, toolCalls, { maxToolsPerTurn: MAX_TOOLS_PER_TURN });
+  turns.source_label = turnSourceLabel(turns.source);
   for (const s of shells) {
     const turnIdx = turns.turnIndexByCall[s.call_index] ?? s.call_index;
     s.remaining_turns = remainingCarryTurns(turnIdx, turns.totalTurns, compactTurnIndexes(compactAfterCall, turns));
@@ -656,6 +673,10 @@ function analyzeToolActivity(session, options = {}) {
     total_tool_calls: totalToolCalls,
     total_llm_turns: turns.totalTurns,
     turn_source: turns.source,
+    turn_source_label: turns.source_label,
+    turn_confidence: turns.confidence || null,
+    turn_hint: turns.hint || null,
+    text_only_turns: turns.text_only_turns || 0,
     turns,
     callGenerationIds,
     tools,
@@ -676,35 +697,6 @@ function analyzeToolActivity(session, options = {}) {
     largest_shell_output: verboseShell.length ? verboseShell[0].max_output_chars : 0,
     repeated_read_files: allFileReadItems.filter((file) => file.repeated || file.read_count > 1).length,
   };
-}
-
-function groupSessionTurns(session, toolTimestamps, callGenerationIds) {
-  const ids = Array.isArray(callGenerationIds) ? callGenerationIds : [];
-  const known = ids.filter(Boolean);
-  if (known.length && known.length === ids.length) {
-    const order = [];
-    const indexById = new Map();
-    const turnIndexByCall = ids.map((id) => {
-      if (!indexById.has(id)) {
-        indexById.set(id, order.length);
-        order.push(id);
-      }
-      return indexById.get(id);
-    });
-    const toolsPerTurn = ids.length / Math.max(1, order.length);
-    if (toolsPerTurn <= MAX_TOOLS_PER_TURN) {
-      return {
-        turnIndexByCall,
-        totalTurns: order.length,
-        usedTimestamps: false,
-        source: 'generation_id',
-        generationIds: order,
-      };
-    }
-  }
-
-  const grouped = groupToolCallsIntoTurns(toolTimestamps);
-  return { ...grouped, source: grouped.usedTimestamps ? 'timestamp' : 'batch' };
 }
 
 function compactTurnIndexes(compactAfterCall, turns) {
@@ -728,7 +720,21 @@ function remainingCarryTurns(turnIndex, totalTurns, compactTurns) {
 }
 
 function summarizeTurns(session, turns, callGenerationIds) {
-  if (!turns || turns.source !== 'generation_id') return [];
+  if (!turns) return [];
+  if (turns.source !== 'generation_id') {
+    const counts = [];
+    for (const turnIndex of turns.turnIndexByCall || []) {
+      counts[turnIndex] = (counts[turnIndex] || 0) + 1;
+    }
+    return counts.map((toolCalls, index) => ({
+      index,
+      generation_id: null,
+      tool_calls: toolCalls || 0,
+      metrics: null,
+      estimated_cost: null,
+      measured: false,
+    }));
+  }
   const metricsByGeneration = new Map();
   const turnIds = new Set(turns.generationIds || []);
   const unmatched = [];
@@ -1222,7 +1228,21 @@ function compareSessions(a, b) {
         null
       : null,
     rows,
+    turn_source_a: a.turn_source || null,
+    turn_source_b: b.turn_source || null,
+    turn_warning: compareTurnWarning(a, b),
   };
+}
+
+function compareTurnWarning(a, b) {
+  const sides = [];
+  if (turnsAreEstimated(a && a.turn_source)) sides.push('A');
+  if (turnsAreEstimated(b && b.turn_source)) sides.push('B');
+  return (
+    `Turn counts on ${sides.join(' and ')} are estimated` +
+    ` (${sides.map((side) => `${side}: ${turnSourceLabel((side === 'A' ? a : b).turn_source)}`).join('; ')}). ` +
+    'Cost and tokens are the reliable comparison metric.'
+  );
 }
 
 function formatCompareField(field, analysis, value) {
@@ -1271,6 +1291,7 @@ function experimentForHotFiles(hotFiles) {
     parts.push('Re-read a file only after it changed or when a different region is needed.');
   }
   parts.push('Do not chase an audit score.');
+  parts.push('After any change, re-run a comparable task and verify the measured delta with `tokenprof compare`.');
   return parts.join(' ');
 }
 
@@ -1412,7 +1433,7 @@ function adviseFromSessions(analyses) {
       title: 'Noisy shell output flooding context',
       evidence: `${totals.largeShellSessions}/${n} session(s) had shell outputs ≥5KB (largest ${Math.round(totals.maxShell / 1024)}KB)${formatImpactSuffix(totals.shellImpact)}.`,
       experiment:
-        'Filter noisy commands at the source with native flags or short pipes (`--silent`, `--testPathPattern`, `| tail -n 60`). Constrain the command that runs; do not redirect full logs to a temp file and Read them back.',
+        'The measured sessions already recorded large shell outputs. Quiet the command that produced them, then re-run a comparable task and check the delta with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.largeShellSessionIds),
     });
   }
@@ -1458,7 +1479,7 @@ function adviseFromSessions(analyses) {
       title: 'Large prompt volume per turn',
       evidence: `Average input is ${avgPromptPerTurn} tokens per LLM turn across ${measuredLabel} measured session(s). Cache-hit rate is ${cacheShare}% — higher is better, and it does not cancel a large baseline prompt. Estimated spend ${formatCost(totals.totalCost)}.`,
       experiment:
-        'Do not add another always-on rule. On a long session, most tokens/turn usually come from accumulated history and early tool output. Split long tasks or start a new chat between subtasks, quiet early shell dumps, and shorten `.cursor/rules` only when those files are a material share of the prompt. Compare with `tokenprof compare`.',
+        'Measured input tokens per turn are high. Inspect the session with `tokenprof inspect` to see whether history, tool output, or always-on files dominate. Change one lever, re-run a comparable task, and verify the delta with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.largePromptSessionIds),
     });
   }
@@ -1470,7 +1491,7 @@ function adviseFromSessions(analyses) {
       title: 'Search-heavy sessions',
       evidence: `${totals.highGrepSessions}/${n} session(s) ran ≥15 Greps (avg ${Math.round(totals.grepTotal / n)} Greps/session).`,
       experiment:
-        'Prefer one precise Grep with a tight path/glob, or point the agent at known entry files from your mental model of the repo.',
+        'The measured sessions ran many Grep calls. After a comparable re-run, check whether Grep count and cost moved with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.highGrepSessionIds),
     });
   }
@@ -1495,7 +1516,7 @@ function adviseFromSessions(analyses) {
       title: NO_WASTE_TITLE,
       evidence: `${n} session(s) look relatively efficient (avg ${avgExplorationBefore} Read/Grep calls before first Write, cache-hit ${cacheShare}%, total estimated cost ${formatCost(totals.totalCost)}).`,
       experiment:
-        'No new coding-agent rule is needed. Capture more sessions before changing always-on context.',
+        'Measured sessions look relatively efficient. Capture more sessions, and use `tokenprof compare` before treating any workflow change as an improvement.',
       session_ids: totals.allSessionIds.slice(),
     });
   }

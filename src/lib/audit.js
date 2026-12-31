@@ -1500,7 +1500,8 @@ function buildAuditPrompt(result) {
 
   lines.push('# tokenprof audit — repository readiness brief');
   lines.push('');
-  lines.push('Use this brief to fix the LLM/AI-agent readiness issues found in this repository.');
+  lines.push('This brief lists repository facts measured by tokenprof audit: ignore gaps, instruction-file sizes, MCP config, oversized files, and naming collisions.');
+  lines.push('It does not claim a token saving. After any change, re-run `tokenprof audit`. When session data exists, verify workflow cost with `tokenprof compare`.');
   lines.push('');
   lines.push('## Guardrails');
   lines.push('');
@@ -1616,7 +1617,7 @@ function buildAuditPrompt(result) {
   }
 
   lines.push('---');
-  lines.push('After applying safe fixes, re-run `tokenprof audit` to measure the result. Do not treat a higher score as the goal, and do not ignore contracts or split generated files to raise it.');
+  lines.push('After applying safe fixes, re-run `tokenprof audit` to measure the repository facts again. When sessions exist, use `tokenprof compare` to check whether a later run actually cost less. Do not treat a higher score as the goal, and do not ignore contracts or split generated files to raise it.');
 
   return lines.join('\n');
 }

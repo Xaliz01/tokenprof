@@ -241,6 +241,13 @@ function normalizeToolUse(payload, meta) {
   const resultChars = pickResultChars(payload);
   if (resultChars != null) event.content_chars = resultChars;
 
+  const duration = payload.duration_ms ?? payload.durationMs ?? payload.duration ?? null;
+  if (duration != null && Number.isFinite(Number(duration))) {
+    event.duration_ms = Number(duration);
+  }
+  const toolUseId = payload.tool_use_id || payload.toolUseId || payload.tool_call_id || payload.toolCallId || null;
+  if (toolUseId) event.tool_use_id = String(toolUseId);
+
   const childFromTask = childIdFromTaskPayload(payload, tool);
   if (childFromTask) event.child_conversation_id = childFromTask;
 
@@ -381,6 +388,8 @@ function normalizeShell(payload, meta) {
         exit_code: exitCode == null ? null : Number(exitCode),
         stdout_chars: Number(stdoutChars) || 0,
         stderr_chars: Number(stderrChars) || 0,
+        duration_ms:
+          payload.duration_ms ?? payload.durationMs ?? payload.duration ?? null,
       },
       meta
     ),

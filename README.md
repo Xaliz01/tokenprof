@@ -1,16 +1,16 @@
 # tokenprof
 
-Local-first token profiler and A/B workflow benchmark for AI coding agents.
+Local-first token profiler for AI coding agents.
 
-**Measure before guessing — every codebase has different bottlenecks.**
+**Measure, explain, and compare real sessions — every codebase has different bottlenecks.**
 
-`tokenprof` installs 100% passive hooks that record what your coding agent actually does (reads, greps, writes, shell output sizes, stop-event token metrics). Then it helps you inspect sessions, compare A/B workflows, and get concrete advice — all offline, with zero runtime dependencies.
+`tokenprof` installs 100% passive hooks that record what your coding agent actually does (reads, greps, writes, shell output sizes, stop-event token metrics). Then it reports sessions, inspects one run, compares two real sessions, audits repository facts, and serves a local dashboard — offline, with zero runtime dependencies.
 
 ## Why
 
 Agent cost and latency rarely come from “the model alone.” They come from workflow shape: re-reading the same files, dumping huge test logs into context, wandering through many reads before the first edit, or replaying a large baseline prompt on every turn. A high cache-hit rate is healthy; it does not cancel a large prompt.
 
-`tokenprof` makes those patterns visible so you can change one lever and measure the delta.
+`tokenprof` makes those patterns visible so you can change one lever and measure the delta. Use `tokenprof compare` on two real sessions to verify whether a prompt or rules change actually helped.
 
 ## Requirements
 
@@ -62,8 +62,8 @@ Run a normal coding session, then:
 ```bash
 npx tokenprof report
 npx tokenprof inspect
+npx tokenprof compare <sessionA> <sessionB>
 npx tokenprof advise
-npx tokenprof optimize --copy
 npx tokenprof audit
 npx tokenprof ui
 ```
@@ -125,7 +125,7 @@ npm test -- packages/...    2     15000 (14.6KB)     est. ~Nx / est. ~$Y
 
 ### `tokenprof compare <sessionA> <sessionB> [--require-success] [--task <id>] [--redact] [--md] [--json] [-o|--out [path]]`
 
-Side-by-side A/B benchmark with exact deltas and % changes (cost, tokens, tool counts, parent vs subagent tool calls, subagents started, exploration-before-write, largest shell output, duration). Compare the parent session ids; a subagent conversation id resolves to its parent. When either session used subagents, compare also lists waste by parent and by each child.
+Side-by-side A/B comparison of two real sessions, with exact deltas and % changes (cost, tokens, tool counts, parent vs subagent tool calls, subagents started, exploration-before-write, largest shell output, duration). This is the way to verify whether a prompt, rules, or workflow change actually helped: record a baseline session, apply one change, record a comparable session, then compare. Compare the parent session ids; a subagent conversation id resolves to its parent. When either session used subagents, compare also lists waste by parent and by each child. When turn counts on either side are estimated from timing, compare warns that those counts are estimates and that cost and tokens are the reliable comparison metric.
 
 `Estimated cost (USD)` stays the measured parent cost. Cursor still omits subagent token counts, so compare adds **Subagent cost estimate (USD)** and **Cost with subagent estimate (USD)**. Those rows are marked `est.` and the output states that they are estimates, not billed cost. The same estimator runs on A and B: child transcript text plus recorded tool-output sizes, about 4 characters per token, each turn replaying the growing context. The first turn is priced as uncached input; later turns price the previous prompt as cache read and only the new tokens as uncached. Use the estimate rows to compare two runs that launched subagents. Do not treat them as the invoice.
 
@@ -150,35 +150,13 @@ Exploration before first Write    5          1          -4 (-80%)            -80
 
 ### `tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]`
 
-Aggregates recent sessions into the top 2–4 quantified bottlenecks with a concrete experiment to try next.
-
-### `tokenprof optimize [--session <id>] [--last N] [--copy] [--redact] [--json] [-o|--out [path]]`
-
-Closes the Measure → Optimize → Compare loop: generates one compact, deduplicated, LLM-ready Markdown prompt from real session metrics, top waste drivers (`advise`) ranked by estimated cost, concrete offenders (`inspect`), and **this repository's own conventions** (canonical test/lint/typecheck commands, including extra lint scripts such as Prettier, observed commands kept per family so Git and GitHub CLI stay visible, existing agent files with `alwaysApply` / `globs` and a total rule size, and bench task ids when `tokenprof.bench.json` exists). The prompt states one required action: if existing Cursor rules fail the quality bar, or those files are a material share of tokens per turn, shorten them and do not add another always-on rule. If prompt volume is high because the session is long, split tasks and quiet early shell dumps instead of blaming already-small rules. Otherwise propose a short English rule for the top driver. Tokens per turn are averaged only from measured, plausible turns. Cache-hit rate is a health signal. Cursor `postToolUse` and `afterShellExecution` pairs count as one shell run.
-
-```bash
-tokenprof optimize                  # last 10 sessions → Markdown prompt on stdout
-tokenprof optimize --session sess-a # scope to one session (id or prefix)
-tokenprof optimize --last 5 --copy  # also copy to the system clipboard
-tokenprof optimize --redact -o      # → .tokenprof/reports/optimize-<timestamp>.md
-tokenprof optimize --check-rule .cursor/rules/token-hygiene.mdc
-tokenprof optimize --check-rule .cursor/rules/00-context.mdc --existing
-tokenprof mark sess-a --task fix-login --pass
-tokenprof check sess-b --task fix-login --check "npm test"
-tokenprof optimize --verdict sess-a sess-b --task fix-login
-```
-
-`--check-rule` rejects a generated rule that combines `alwaysApply: true` with a "this repo only" disclaimer, redirects a noisy command to a file, tells the agent to stop as soon as one edit is named, or ignores the commands discovered in this repository. `--existing` checks a rule already in the repo for length and scoping only, so an architecture note can be shortened without citing a test command. Exit code `1` means the rule failed the check.
-
-`--verdict` is the success-gated close of the loop. Both sessions must be marked successful (`mark` or `check`). Exit codes: `0` GAIN (the top waste driver dropped), `2` NO GAIN, `1` INVALID (unmarked, failed, or different tasks). A cheaper failed run is never treated as a win. When bench runs exist, the verdict also prints comparable bench cost deltas.
-
-`--copy` uses platform-native clipboard tools (`pbcopy` on macOS, `wl-copy` / `xclip` / `xsel` on Linux, `clip` on Windows) and prints a helpful error if none are available.
+Aggregates recent sessions into the top 2–4 bottlenecks grounded in measured session data (re-reads, noisy shell output, pre-write exploration, prompt volume per turn, grep volume). Each item cites the evidence from those sessions. After you change one lever, verify the result with `tokenprof compare`. Advise does not rewrite prompts and does not claim a token saving.
 
 ### `tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]`
 
-Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, Advise, Optimize, and Audit tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. Includes a **Copy optimization prompt** button (recent sessions) and a per-session copy action that call `GET /api/optimize`. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
+Opens a **100% local** web dashboard on `127.0.0.1` (default port `4173`) with Overview, Compare, Advise, and Audit tabs. Zero external network calls — no CDNs, fonts, or remote scripts. Re-reads `.tokenprof/sessions.jsonl` on each Refresh / `/api/data` request. The Advise tab can filter by session (or show all sessions) and lists which sessions each bottleneck concerns.
 
-Overview shows whether each session is marked pass, fail, or unmarked, and how many subagents that parent session launched. The selected session leads with the **session total** in dollars and tokens, then a breakdown of the parent agent versus subagents. Parent figures are the measured Cursor stop metrics. Subagent figures stay labeled `est.` when Cursor omitted child token counts. The session detail keeps the session-wide waste panels. Subagents are listed as compact rows (parent first, then each child) so a session with many children stays readable; open a row for re-reads, grep volume, noisy shell output, and waste. Compare shows the same success-gated verdict as `tokenprof optimize --verdict`: GAIN, NO GAIN, or INVALID, plus parent vs subagent tool calls and the same per-actor waste split so two sessions that both used subagents stay readable. The verdict still uses measured parent cost. When subagents ran, Compare also shows the labeled subagent cost estimate. The Optimize tab lists the project conventions used by the prompt, checks existing `.cursor/rules` files for length and scoping, and summarizes bench runs when they exist.
+Overview shows whether each session is marked pass, fail, or unmarked, and how many subagents that parent session launched. The selected session leads with the **session total** in dollars and tokens, then a breakdown of the parent agent versus subagents. Parent figures are the measured Cursor stop metrics. Subagent figures stay labeled `est.` when Cursor omitted child token counts. The session detail keeps the session-wide waste panels. Subagents are listed as compact rows (parent first, then each child) so a session with many children stays readable; open a row for re-reads, grep volume, noisy shell output, and waste. Compare shows measured deltas between two parent sessions, plus parent vs subagent tool calls and the same per-actor waste split so two sessions that both used subagents stay readable. Compare uses measured parent cost. When subagents ran, Compare also shows the labeled subagent cost estimate. Use Compare to check whether a later real session actually cost less.
 
 **Approve, task, and tag sessions from the dashboard.** The session detail toolbar includes Pass / Fail / Clear, a task id field, and a tag input. Passing a session sets `success: true` in the annotation (the same `.tokenprof/annotations.json` used by `tokenprof mark --pass`). The task id is the same field used by `tokenprof mark --task` and `compare --task`. Tags are free-form labels (e.g. `baseline`, `v2`, `experiment-A`) stored alongside the annotation. Status, task, and tags are visible in the session list, Compare selectors, and Advise selectors. The session list includes status, tag, and task filters for quick visual scanning. All mutations use local `POST` API endpoints (`/api/sessions/:id/approve`, `/api/sessions/:id/tags`) and are disabled when `--redact` mode is active (the dashboard shows read-only badges). The CLI `mark` / `check` commands and dashboard approve stay in sync through the shared `annotations.json` file.
 
@@ -212,7 +190,7 @@ tokenprof advise — 2 session(s)
 
 ### `tokenprof audit [dir] [--sessions <path>] [--copy] [--redact] [--json] [-o|--out [path]]`
 
-Static repository audit for LLM / AI coding agent readiness. Analyzes any local codebase (default `.`) for token-optimization best practices across Cursor, Claude Code, and Codex. Zero external calls — purely offline deterministic analysis.
+Static repository audit grounded in concrete repo facts. Analyzes any local codebase (default `.`) for ignore gaps, instruction-file sizes, MCP config, oversized files, naming collisions, and agent discovery files across Cursor, Claude Code, and Codex. Findings describe what is on disk. They do not claim a token saving. After a change, re-run audit; when sessions exist, verify workflow cost with `tokenprof compare`. Zero external calls — purely offline deterministic analysis.
 
 **Audit axes:**
 
@@ -236,7 +214,7 @@ The dashboard Audit tab shows four indicators:
 tokenprof audit                           # audit current directory
 tokenprof audit /path/to/repo             # audit a specific repo
 tokenprof audit --json                    # machine-readable JSON output
-tokenprof audit --copy                    # copy LLM-ready audit prompt to clipboard
+tokenprof audit --copy                    # copy the audit findings brief to clipboard
 tokenprof audit --redact                  # anonymize paths and server names
 tokenprof audit --sessions path/to/file   # explicit sessions file for cross-referencing
 tokenprof audit -o                        # write to .tokenprof/reports/audit-<ts>.md
@@ -244,13 +222,28 @@ tokenprof audit -o                        # write to .tokenprof/reports/audit-<t
 
 The `--sessions` flag overrides the default `.tokenprof/sessions.jsonl` path. When session data is available, audit cross-references MCP server usage and oversized file read counts for deeper findings.
 
-`--copy` generates an LLM-ready Markdown prompt from the audit findings and copies it to the clipboard (same platform-native clipboard tools as `optimize --copy`). The prompt starts with guardrails: do not modify lockfiles, generated artifacts, or migration metadata; do not chase the readiness score; confirm before ignoring a contract or splitting a module. Re-running audit is a measurement, not the goal.
+`--copy` generates a Markdown brief from the audit findings and copies it to the clipboard using platform-native tools (`pbcopy` on macOS, `wl-copy` / `xclip` / `xsel` on Linux, `clip` on Windows). The brief lists measured repository facts and starts with guardrails: do not modify lockfiles, generated artifacts, or migration metadata; do not chase the readiness score; confirm before ignoring a contract or splitting a module. Re-running audit is a measurement, not the goal.
 
 The local web dashboard (`tokenprof ui`) includes an **Audit** tab with the same analysis via `GET /api/audit`, a **Copy audit prompt** button, and `--redact` lock mode support. The header shows the running tokenprof version.
 
 ### Turns, cache, and compaction
 
-When Cursor hooks include `generation_id`, `inspect` and the local dashboard group tool calls into real turns and show the `stop` metrics for each turn. `afterAgentResponse` carries the same parent-turn token fields as `stop`, so tokenprof uses it when `stop` is missing and counts the pair once per `generation_id`. Token fields are optional: a payload without usage stays unmeasured instead of being recorded as zero. Subagent tool calls are attached to the parent conversation when Cursor provides `parent_conversation_id`, `parent_agent_id`, `parent_tool_call_id`, `child_conversation_id`, a Task `agentId`, a `transcript_path` under `agent-transcripts/<parent>/subagents/`, or a prior `subagentStart` mapping. Already-recorded child conversations are folded onto the parent at read time, including older sessions whose child hooks had no parent field, when exactly one parent had an open subagent in that time window. Cursor does not currently put token counts on `subagentStop`, and parent `stop` / `afterAgentResponse` totals exclude subagent usage, so measured child turns stay unmeasured. Inspect and compare then attach a separate **estimate**: they read `agent-transcripts/<parent>/subagents/<child>.jsonl` when that file is present (from a recorded `transcript_path`, or from `~/.cursor/projects`), add recorded child tool-output sizes, convert about 4 characters to one token, and replay context across turns. `TOKENPROF_CURSOR_PROJECTS` overrides the project-transcript roots. The estimate omits the system prompt, tool schemas, and cache, and prices input as uncached. It is labeled `est.` and is not mixed into the measured parent total. If Cursor later sends child token counts, those measured counts are used and no transcript estimate is added for that child. Per-subagent waste is still attributed from that child's tool actions: repeated reads, grep volume, exploration before the first write, and shell output size. Those action estimates are not capped to the parent's measured tokens. After `npx tokenprof@latest update`, the copied runtime and hooks refresh together. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Live Claude `Stop` hooks do not carry token counts, so tokenprof reads `transcript_path` and sums usage by `prompt_id`. Codex rollouts attach the last cumulative token snapshot to the final tool turn. Codex ingest keeps only rollouts whose `cwd` matches the workspace.
+Cursor `generation_id` changes once per user message, not once per assistant message that launches tools. A single user request can therefore share one `generation_id` across 100+ tool calls. `afterAgentResponse` and `stop` fire when that user request finishes and carry the request's token totals; they do not mark each tool-calling round. `afterAgentThought` records thinking text, not tool batches. `postToolUse` does record `duration` (ms), `tool_use_id`, and, when session recording is on, `transcript_path`.
+
+LLM turns are counted in this order:
+
+1. **Transcript.** If the parent transcript is available (`transcript_path` on a hook event, or `~/.cursor/projects/.../agent-transcripts/<conversation>/<conversation>.jsonl`), each assistant message that issues at least one tool call is one turn. Text-only assistant messages are counted separately. The source label is `measured (transcript)`.
+2. **Claude / Codex message ids.** Those adapters attach a generation id per assistant message or rollout turn, so that grouping stays in use when every tool has an id and the tools-per-turn ratio is plausible.
+3. **Start-time clustering.** If only hook timing is available, tokenprof estimates turns from tool start times and labels the source `estimated from timing`. Inspect and the dashboard also show a confidence hint.
+
+Start-time clustering:
+
+- Hook timestamps are completion times. When `duration` was recorded, start = end − duration. Otherwise the completion time stands in for the start, and confidence is lower.
+- Tools whose start times fall within 2 seconds of the batch's first start belong to the same turn, even if they finish much later. That keeps a test command and a lint command launched together in one turn.
+- When duration is known, a new turn begins when a tool starts after the previous batch's tools have finished, plus 250 ms. That splits two fast consecutive model rounds whose completions are less than 2 seconds apart.
+- Without duration, only the 2 second start window applies, because completion gaps cannot tell a slow parallel tool from a new round.
+
+`inspect` and the dashboard show the source label and, for estimates, the confidence hint. Per-turn `stop` metrics are still shown when Claude or Codex generation ids identify each turn. Cursor `stop` metrics stay attached to the user-request `generation_id` and are counted once. Token fields are optional: a payload without usage stays unmeasured instead of being recorded as zero. Subagent tool calls are attached to the parent conversation when Cursor provides `parent_conversation_id`, `parent_agent_id`, `parent_tool_call_id`, `child_conversation_id`, a Task `agentId`, a `transcript_path` under `agent-transcripts/<parent>/subagents/`, or a prior `subagentStart` mapping. Already-recorded child conversations are folded onto the parent at read time, including older sessions whose child hooks had no parent field, when exactly one parent had an open subagent in that time window. Cursor does not currently put token counts on `subagentStop`, and parent `stop` / `afterAgentResponse` totals exclude subagent usage, so measured child turns stay unmeasured. Inspect and compare then attach a separate **estimate**: they read `agent-transcripts/<parent>/subagents/<child>.jsonl` when that file is present (from a recorded `transcript_path`, or from `~/.cursor/projects`), add recorded child tool-output sizes, convert about 4 characters to one token, and replay context across turns. `TOKENPROF_CURSOR_PROJECTS` overrides the project-transcript roots. The estimate omits the system prompt, tool schemas, and cache, and prices input as uncached. It is labeled `est.` and is not mixed into the measured parent total. If Cursor later sends child token counts, those measured counts are used and no transcript estimate is added for that child. Per-subagent waste is still attributed from that child's tool actions: repeated reads, grep volume, exploration before the first write, and shell output size. Those action estimates are not capped to the parent's measured tokens. After `npx tokenprof@latest update`, the copied runtime and hooks refresh together. Duplicate `stop` payloads for the same `generation_id` are counted once. `preCompact` ends context carry at compaction, so a replay estimate does not run past the summary. Claude transcript tools share the assistant `message.id` with that message's usage. Live Claude `Stop` hooks do not carry token counts, so tokenprof reads `transcript_path` and sums usage by `prompt_id`. Codex rollouts attach the last cumulative token snapshot to the final tool turn. Codex ingest keeps only rollouts whose `cwd` matches the workspace.
 
 `postToolUse.tool_output` is measured when present. If that field is a JSON string, tokenprof measures the decoded `content` / `stdout` text.
 
@@ -278,7 +271,7 @@ tokenprof ingest --adapter codex
 
 ## Writing reports with `--out` / `-o`
 
-`-o` / `--out` writes `report`, `inspect`, `compare`, `advise`, or `optimize` output to a file (parent directories are created automatically):
+`-o` / `--out` writes `report`, `inspect`, `compare`, `advise`, or `audit` output to a file (parent directories are created automatically):
 
 ```bash
 tokenprof inspect --out report.md
@@ -310,7 +303,7 @@ Use it when pasting into an AI chat, a PR, or a workplace doc:
 ```bash
 tokenprof inspect --redact --md
 tokenprof advise --redact --md
-tokenprof optimize --redact --copy
+tokenprof compare sess-a sess-b --redact --md
 tokenprof inspect --redact --out
 ```
 
@@ -324,8 +317,8 @@ src/
     base.js      # adapter contract
     cursor.js    # Cursor hooks → normalized events
     index.js     # registry
-  commands/      # init, update, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, optimize, ui
-  lib/           # storage, pricing, redact, analyze, format, optimize, optimize-verdict, rule-check, project-conventions, clipboard, hooks, runtime, update-check, gitignore, ui-data, ui-loop
+  commands/      # init, update, uninstall, ingest, hook, report, inspect, compare, mark, check, bench, advise, audit, ui
+  lib/           # storage, pricing, redact, analyze, format, project-conventions, clipboard, hooks, runtime, update-check, gitignore, ui-data
   ui/            # self-contained local dashboard HTML (no external assets)
 ```
 
