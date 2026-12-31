@@ -94,7 +94,16 @@ function logError(root, message) {
     const dir = path.join(root, '.tokenprof');
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'hook-errors.log');
-    fs.appendFileSync(file, new Date().toISOString() + ' ' + String(message || 'hook failed').slice(0, 500) + '\\n');
+    try {
+      if (fs.statSync(file).size > 65536) fs.renameSync(file, file + '.1');
+    } catch {
+      // Missing log does not need rotation.
+    }
+    const home = process.env.HOME || '';
+    let line = String(message || 'hook failed');
+    if (home) line = line.split(home).join('~');
+    line = line.replace(/\\b(token|secret|password|authorization)\\s*[:=]\\s*\\S+/gi, '$1=[redacted]');
+    fs.appendFileSync(file, new Date().toISOString() + ' ' + line.replace(/\\s+/g, ' ').slice(0, 500) + '\\n');
   } catch {
     // Never block the agent.
   }

@@ -19,7 +19,7 @@ function redactHookText(text) {
   let out = String(text || '');
   const home = os.homedir();
   if (home) out = out.split(home).join('~');
-  out = out.replace(/(?:token|secret|password|authorization)\s*[:=]\s*\S+/gi, '$1=[redacted]');
+  out = out.replace(/\b(token|secret|password|authorization)\s*[:=]\s*\S+/gi, '$1=[redacted]');
   return out.replace(/\s+/g, ' ').trim().slice(0, 500);
 }
 

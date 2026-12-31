@@ -8,8 +8,9 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { makeTempWorkspace, homeFor, rmTemp, runCli, BIN } = require('./helpers');
 const { teamHookCommand } = require('../src/lib/team-hook');
-const { userHooksPath } = require('../src/lib/user-hook');
+const { userHooksPath, userHookCommand } = require('../src/lib/user-hook');
 const { readEvents } = require('../src/lib/storage');
+const { redactHookText } = require('../src/lib/hook-log');
 
 function readUserHooks(dir) {
   return JSON.parse(fs.readFileSync(userHooksPath(homeFor(dir)), 'utf8'));
@@ -369,6 +370,42 @@ describe('2.1.2 migrations and uninstall', () => {
     assert.notEqual(fs.readFileSync(path.join(dir, 'pnpm-lock.yaml'), 'utf8'), lockBefore);
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
     assert.equal(pkg.devDependencies, undefined);
+  });
+
+  it('redacts secrets in hook error text', () => {
+    assert.equal(redactHookText('boom token=secret-value'), 'boom token=[redacted]');
+  });
+
+  it('writes a redacted hook-errors.log when a team hook process fails', () => {
+    runCli(['init', '--mode', 'team'], { cwd: dir });
+    const bin = path.join(dir, 'node_modules', 'tokenprof', 'bin', 'tokenprof.js');
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(bin, 'process.stderr.write("boom token=secret-value\\n"); process.exit(2);\n');
+    const hook = spawnSync('sh', ['-c', teamHookCommand()], {
+      cwd: dir,
+      input: JSON.stringify({ hook_event_name: 'postToolUse', workspace_roots: [dir] }),
+      encoding: 'utf8',
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    const log = fs.readFileSync(path.join(dir, '.tokenprof', 'hook-errors.log'), 'utf8');
+    assert.match(log, /token=\[redacted\]/);
+    assert.doesNotMatch(log, /secret-value/);
+  });
+
+  it('writes a redacted hook-errors.log when a personal hook process fails', () => {
+    runCli(['init', '--mode', 'personal'], { cwd: dir });
+    const runtimeBin = path.join(homeFor(dir), '.cursor', 'tokenprof', 'runtime', 'bin', 'tokenprof.js');
+    fs.writeFileSync(runtimeBin, 'process.stderr.write("boom password=hunter2\\n"); process.exit(2);\n');
+    const hook = spawnSync('sh', ['-c', userHookCommand({ home: homeFor(dir) })], {
+      cwd: dir,
+      input: JSON.stringify({ hook_event_name: 'postToolUse', workspace_roots: [dir] }),
+      encoding: 'utf8',
+      env: { ...process.env, HOME: homeFor(dir), USERPROFILE: homeFor(dir) },
+    });
+    assert.equal(hook.status, 0, hook.stderr);
+    const log = fs.readFileSync(path.join(dir, '.tokenprof', 'hook-errors.log'), 'utf8');
+    assert.match(log, /password=\[redacted\]/);
+    assert.doesNotMatch(log, /hunter2/);
   });
 
   it('doctor reports mode, hook files, and session path', () => {
