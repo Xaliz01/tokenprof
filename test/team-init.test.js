@@ -95,6 +95,9 @@ describe('team init / uninstall', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /pnpm add -D tokenprof@/);
     assert.match(result.stdout, /does not use the network/);
+    assert.match(result.stdout, /ignore .*\.tokenprof\/sessions\.jsonl/);
+    assert.match(result.stdout, /Kept in Git: \.tokenprof\/config\.json/);
+    assert.doesNotMatch(result.stdout, /ignore .*!\.tokenprof\/config\.json/);
 
     const hooks = readHooksJson(dir);
     assert.equal(hooks.hooks.postToolUse[0].command, 'node .cursor/tokenprof-hook.js postToolUse');
@@ -111,8 +114,14 @@ describe('team init / uninstall', () => {
 
   it('updates team gitignore idempotently and keeps config.json commitable', () => {
     fs.writeFileSync(path.join(dir, '.gitignore'), '.tokenprof/\n.cursor/hooks.json\nnode_modules/\n');
-    runCli(['init', '--mode', 'team'], { cwd: dir });
-    runCli(['init', '--mode', 'team'], { cwd: dir });
+    const first = runCli(['init', '--mode', 'team'], { cwd: dir });
+    const second = runCli(['init', '--mode', 'team'], { cwd: dir });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(second.status, 0, second.stderr);
+    assert.match(first.stdout, /Kept in Git: \.tokenprof\/config\.json/);
+    assert.match(second.stdout, /already ignored/);
+    assert.match(second.stdout, /Kept in Git: \.tokenprof\/config\.json/);
+    assert.doesNotMatch(second.stdout, /!\.tokenprof\/config\.json/);
     const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
     assert.equal((gi.match(/^\.tokenprof\/sessions\.jsonl$/gm) || []).length, 1);
     assert.equal((gi.match(/^!\.tokenprof\/config\.json$/gm) || []).length, 1);

@@ -98,6 +98,7 @@ function ensureTeamGitignore(workspaceRoot) {
     updated,
     added: missing,
     entries: TEAM_GITIGNORE_ENTRIES,
+    mode: 'team',
   };
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1
+
+Team `init` now reports ignored `.tokenprof` data files separately from `.tokenprof/config.json`, which stays available to commit. CI uses `actions/checkout@v7` and `actions/setup-node@v7`, and pull-request checks run for pull requests targeting `main`.
+
 ## 2.1.0
 
 `tokenprof init` can install in Personal or Team mode.
