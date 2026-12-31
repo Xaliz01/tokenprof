@@ -69,6 +69,10 @@ function mergeShellEvents(toolEvent, shellEvent) {
   };
   const generationId = shellEvent.generation_id || toolEvent.generation_id;
   if (generationId) merged.generation_id = generationId;
+  const duration = toolEvent.duration_ms ?? shellEvent.duration_ms ?? null;
+  if (duration != null) merged.duration_ms = duration;
+  const toolUseId = toolEvent.tool_use_id || shellEvent.tool_use_id || null;
+  if (toolUseId) merged.tool_use_id = toolUseId;
   return merged;
 }
 

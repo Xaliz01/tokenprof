@@ -7,3 +7,5 @@ BREAKING: removed `optimize`
 `tokenprof optimize` generated LLM-ready prompts that added extra context and instructions. Measured follow-up sessions then cost more tokens than the original prompts, because those added instructions triggered more reads and turns.
 
 tokenprof is now a pure token profiler: it measures, explains, and compares real sessions (`report`, `inspect`, `compare`, `advise`, `audit`, `ui`, `--redact`). Use `tokenprof compare` on two real sessions to verify whether a prompt or rules change actually helped.
+
+LLM turn counting no longer treats one Cursor `generation_id` as one model round, and no longer splits turns by a 2 second gap between tool completion times. When a local transcript is available, turns are assistant messages that issue at least one tool call (`measured (transcript)`). Otherwise turns are estimated by clustering tool start times (`estimated from timing`), with a confidence hint. `compare` warns when either side's turn count is estimated and points to cost and tokens as the reliable comparison metric.

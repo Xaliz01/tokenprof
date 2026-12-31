@@ -3,21 +3,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { lookupPricing, roundMoney, formatCost } = require('./pricing');
+const {
+  START_WINDOW_MS,
+  FALLBACK_BATCH_FACTOR,
+  groupToolCallsIntoTurns,
+} = require('./turns');
 
 /** Rough chars→tokens heuristic used for local size-based estimates. */
 const CHARS_PER_TOKEN = 4;
 
 /**
- * Consecutive tool calls within this gap (ms) are treated as one LLM turn.
- * Cursor commonly batches 4–6 parallel Read/Grep calls in a single turn.
+ * Parallel tools from one assistant message usually start within this window.
+ * Kept as TURN_GAP_MS for older callers; grouping now uses start times.
  */
-const TURN_GAP_MS = 2000;
-
-/**
- * When timestamps are missing, assume this many tool calls per LLM turn
- * (conservative middle of Cursor's typical 4–6 parallel batch size).
- */
-const FALLBACK_BATCH_FACTOR = 5;
+const TURN_GAP_MS = START_WINDOW_MS;
 
 function charsToTokens(chars) {
   const n = Number(chars) || 0;
@@ -102,63 +101,6 @@ function recordedReadChars(event) {
     if (Number.isFinite(n) && n > 0) return n;
   }
   return null;
-}
-
-function parseTimestampMs(ts) {
-  if (ts == null) return null;
-  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
-  const parsed = Date.parse(String(ts));
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
-/**
- * Group ordered tool-call timestamps into estimated LLM turns.
- *
- * Consecutive calls within `gapMs` of the previous call share a turn.
- * When all timestamps are missing, fall back to ceil(n / batchFactor) turns.
- *
- * @param {Array<string|number|null|undefined>} timestamps
- * @param {{ gapMs?: number, batchFactor?: number }} [options]
- * @returns {{ turnIndexByCall: number[], totalTurns: number, usedTimestamps: boolean, batchFactor?: number }}
- */
-function groupToolCallsIntoTurns(timestamps, options = {}) {
-  const gapMs = options.gapMs ?? TURN_GAP_MS;
-  const batchFactor = options.batchFactor ?? FALLBACK_BATCH_FACTOR;
-  const n = Array.isArray(timestamps) ? timestamps.length : 0;
-  if (n === 0) {
-    return { turnIndexByCall: [], totalTurns: 0, usedTimestamps: false };
-  }
-
-  const parsed = timestamps.map(parseTimestampMs);
-  const anyKnown = parsed.some((t) => t != null);
-
-  if (!anyKnown) {
-    const turnIndexByCall = timestamps.map((_, i) => Math.floor(i / batchFactor));
-    return {
-      turnIndexByCall,
-      totalTurns: Math.ceil(n / batchFactor),
-      usedTimestamps: false,
-      batchFactor,
-    };
-  }
-
-  const turnIndexByCall = [];
-  let turn = 0;
-  let prevTs = parsed[0];
-  for (let i = 0; i < n; i += 1) {
-    const t = parsed[i];
-    if (i > 0 && t != null && prevTs != null && t - prevTs > gapMs) {
-      turn += 1;
-    }
-    turnIndexByCall.push(turn);
-    if (t != null) prevTs = t;
-  }
-
-  return {
-    turnIndexByCall,
-    totalTurns: turn + 1,
-    usedTimestamps: true,
-  };
 }
 
 function remainingTurnsAfter(turnIndex, totalTurns) {

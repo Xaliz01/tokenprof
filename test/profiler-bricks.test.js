@@ -27,6 +27,24 @@ describe('per-turn attribution', () => {
     );
     assert.equal(event.generation_id, 'gen-1');
     assert.equal(event.content_chars, 'hello world'.length);
+
+    const timed = adapter.normalize(
+      'postToolUse',
+      {
+        conversation_id: 'conv-turn',
+        generation_id: 'gen-1',
+        tool_name: 'Read',
+        tool_input: { path: 'src/app.ts' },
+        tool_output: JSON.stringify({ content: 'hello world' }),
+        duration: 240,
+        tool_use_id: 'tool-read-1',
+        transcript_path: '/tmp/agent-transcripts/conv-turn/conv-turn.jsonl',
+      },
+      { workspaceRoot: '/tmp', now: '2026-01-01T00:00:00.240Z' }
+    );
+    assert.equal(timed.duration_ms, 240);
+    assert.equal(timed.tool_use_id, 'tool-read-1');
+    assert.equal(timed.transcript_path, '/tmp/agent-transcripts/conv-turn/conv-turn.jsonl');
   });
 
   it('dedupes stop metrics that share a generation_id', () => {
@@ -54,7 +72,7 @@ describe('per-turn attribution', () => {
     assert.equal(metrics.output_tokens, 15);
   });
 
-  it('groups turns by generation_id and cuts replay at preCompact', () => {
+  it('groups turns by start time and cuts replay at preCompact', () => {
     const adapter = new CursorAdapter();
     const compact = adapter.normalize(
       'preCompact',
@@ -68,10 +86,10 @@ describe('per-turn attribution', () => {
       session_id: 's',
       models: ['claude-sonnet-4'],
       events: [
-        { type: 'tool', tool: 'Read', path: 'a.ts', generation_id: 'g1', ts: '2026-01-01T00:00:01.000Z', content_chars: 4000 },
-        { type: 'tool', tool: 'Read', path: 'a.ts', generation_id: 'g2', ts: '2026-01-01T00:00:02.000Z', content_chars: 4000 },
+        { type: 'tool', tool: 'Read', path: 'a.ts', generation_id: 'g1', ts: '2026-01-01T00:00:01.000Z', duration_ms: 100, content_chars: 4000 },
+        { type: 'tool', tool: 'Read', path: 'a.ts', generation_id: 'g2', ts: '2026-01-01T00:00:02.000Z', duration_ms: 100, content_chars: 4000 },
         compact,
-        { type: 'tool', tool: 'Write', path: 'a.ts', generation_id: 'g3', ts: '2026-01-01T00:00:04.000Z' },
+        { type: 'tool', tool: 'Write', path: 'a.ts', generation_id: 'g3', ts: '2026-01-01T00:00:04.000Z', duration_ms: 100 },
         {
           type: 'stop',
           generation_id: 'g1',
@@ -80,7 +98,7 @@ describe('per-turn attribution', () => {
       ],
     };
     const analysis = analyzeSession(session, {});
-    assert.equal(analysis.turn_source, 'generation_id');
+    assert.equal(analysis.turn_source, 'timestamp');
     assert.equal(analysis.total_llm_turns, 3);
     assert.equal(analysis.compactions, 1);
     const hot = analysis.hottest_files.find((file) => file.path === 'a.ts');

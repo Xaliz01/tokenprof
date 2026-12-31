@@ -295,7 +295,7 @@ function estimateFromToolEvents(toolEvents) {
   if (!toolEvents.length) {
     return emptyTokenEstimate('none');
   }
-  const grouped = groupToolCallsIntoTurns(toolEvents.map((event) => event.ts));
+  const grouped = groupToolCallsIntoTurns(toolEvents);
   const turns = Math.max(1, grouped.totalTurns || 1);
   const payloadByTurn = Array.from({ length: turns }, () => 0);
   toolEvents.forEach((event, index) => {

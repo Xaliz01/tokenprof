@@ -1141,10 +1141,15 @@
   }
 
   function turnSourceLabel(source) {
+    if (source === 'transcript') return 'measured (transcript)';
     if (source === 'generation_id') return 'grouped by turn';
     if (source === 'timestamp') return 'estimated from timing';
     if (source === 'batch') return 'estimated from batches';
     return '';
+  }
+
+  function turnsAreEstimated(source) {
+    return source !== 'transcript' && source !== 'generation_id';
   }
 
   function setTheme(theme) {
@@ -1708,7 +1713,12 @@
     }
     html += '<div class="token-detail">Parent input tokens: ' + formatTokenSummaryHtml(metrics) +
       (source ? ' · ' + escapeHtml(source) : '') +
-      ' · ' + escapeHtml(String(detail.total_llm_turns || 0)) + ' turns</div>';
+      ' · ' + escapeHtml(String(detail.total_llm_turns || 0)) + ' turns' +
+      (detail.turn_confidence ? ' · ' + escapeHtml(detail.turn_confidence) + ' confidence' : '') +
+      '</div>';
+    if (detail.turn_hint) {
+      html += '<p class="spend-note">' + escapeHtml(detail.turn_hint) + '</p>';
+    }
     return html;
   }
 
@@ -1972,8 +1982,10 @@
       return;
     }
 
+    var turnWarning = compareTurnWarning(a, b);
     el.compareGrid.innerHTML =
       '<p class="compare-summary">' + escapeHtml(compareVerdict(a, b)) + '</p>' +
+      (turnWarning ? '<p class="compare-summary">' + escapeHtml(turnWarning) + '</p>' : '') +
       compareCompositionHtml(a, b) +
       '<div class="panel"><div class="panel-body" style="overflow:auto">' +
       '<table class="data compare-table"><thead><tr>' +
@@ -2160,6 +2172,15 @@
         rows + '</tbody></table>' + details + '</div></div>';
     }
     return table('A', a) + table('B', b);
+  }
+
+  function compareTurnWarning(a, b) {
+    var sides = [];
+    if (turnsAreEstimated(a.turn_source)) sides.push('A');
+    if (turnsAreEstimated(b.turn_source)) sides.push('B');
+    if (!sides.length) return '';
+    return 'Turn counts on ' + sides.join(' and ') +
+      ' are estimated. Cost and tokens are the reliable comparison metric.';
   }
 
   function compareVerdict(a, b) {
