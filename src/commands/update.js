@@ -71,6 +71,8 @@ async function applyLocalUpdate(args) {
   const initArgs = {
     ...args,
     cwd: workspaceRoot,
+    mode: detected.mode === 'team' ? 'team' : args.mode,
+    yes: Boolean(args.yes),
     global: Boolean(args.global || (!args.command && !args.local && detected.mode === 'global')),
     command: args.command || (!args.global && !args.local ? detected.command : null),
     adapter: args.adapter || detected.adapter || 'cursor',
@@ -166,6 +168,9 @@ function classifyHookCommand(command, workspaceRoot) {
     return { mode: 'global', command: null };
   }
   const runtimeBin = runtimeBinPath(workspaceRoot);
+  if (cmd.includes('tokenprof-hook.js')) {
+    return { mode: 'team', command: null };
+  }
   if (cmd.includes(runtimeBin) || cmd.includes('.tokenprof/runtime/')) {
     return { mode: 'runtime', command: null };
   }

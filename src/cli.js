@@ -15,6 +15,7 @@ const { ingestCommand } = require('./commands/ingest');
 const { auditCommand } = require('./commands/audit');
 const { updateCommand } = require('./commands/update');
 const { resolveWorkspaceRoot } = require('./lib/workspace');
+const { applyWorkspaceConfig } = require('./lib/config');
 const { maybeRefreshRuntime, refreshRuntimeMessage } = require('./lib/runtime');
 const { warnIfOutdated } = require('./lib/update-check');
 
@@ -34,7 +35,7 @@ const RUNTIME_REFRESH_COMMANDS = new Set([
 const USAGE = `tokenprof — local-first token profiler for AI coding agents
 
 Usage:
-  tokenprof init [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
+  tokenprof init [--mode personal|team] [--yes] [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
   tokenprof update [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
   tokenprof uninstall [--adapter cursor|claude-code]
   tokenprof ingest [--adapter claude-code|codex]
@@ -50,6 +51,8 @@ Usage:
   tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
 
 Options:
+  --mode <name>    init: personal (default) or team
+  --yes            init: skip prompts; team mode may run the package manager
   --local          Alias for the default pinned install (kept for compatibility)
   --global         Install hooks as "tokenprof hook" (requires tokenprof on PATH)
   --command <cmd>  Custom hook invocation command (overrides --local/--global)
@@ -140,6 +143,11 @@ async function run(argv) {
 async function runUserCommand(command, args, handler) {
   await warnForCommand(command, args);
   refreshCopiedRuntime(command, args);
+  try {
+    applyWorkspaceConfig(workspaceRootForRefresh(command, args), args);
+  } catch {
+    // Missing or invalid config must not fail the command.
+  }
   return handler(args);
 }
 
@@ -198,6 +206,8 @@ function parseArgs(argv, options = {}) {
     requireSuccess: false,
     adapter: null,
     sessions: null,
+    mode: null,
+    yes: false,
   };
 
   let i = 0;
@@ -267,7 +277,8 @@ function needsValue(key) {
     key === 'file' ||
     key === 'task' ||
     key === 'check' ||
-    key === 'sessions'
+    key === 'sessions' ||
+    key === 'mode'
   );
 }
 
@@ -345,6 +356,12 @@ function assignFlag(result, key, value) {
       break;
     case 'sessions':
       result.sessions = String(value);
+      break;
+    case 'mode':
+      result.mode = String(value);
+      break;
+    case 'yes':
+      result.yes = Boolean(value);
       break;
     case 'help':
       result.help = true;

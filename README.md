@@ -24,9 +24,11 @@ Agent cost and latency rarely come from “the model alone.” They come from wo
 npx tokenprof init
 ```
 
-tokenprof is not added to the profiled repo's `package.json`.
+By default this is a **Personal** install: tokenprof is not added to the profiled repo's `package.json`.
 
 This merges passive Cursor hooks into `.cursor/hooks.json` (`postToolUse`, `afterShellExecution`, `afterAgentResponse`, `stop`, `preCompact`, `subagentStart`, `subagentStop`) and adds `.tokenprof/` plus `.cursor/hooks.json` to `.gitignore`. Each generated hook embeds `--root <this-repo>` so multi-root Cursor windows write sessions into the repo that ran `init` (not `workspace_roots[0]`).
+
+When stdin is a TTY, `init` asks for Personal (default) or Team. Use `--mode personal|team` and `--yes` for scripts. A non-TTY `init` without `--mode` stays Personal.
 
 By default, `init` copies tokenprof into `.tokenprof/runtime/` and pins `process.execPath` plus that copy in every hook command. Cursor runs hooks outside your interactive shell, so a `PATH` lookup for `tokenprof` or `node` is unreliable after `npx`, nvm, or fnm. The copied runtime keeps hooks working after the npx cache is cleaned. `--local` remains an alias for this pinned install.
 
@@ -74,7 +76,33 @@ Remove only tokenprof hooks (other hooks stay intact):
 npx tokenprof uninstall
 ```
 
+## Use it with your team
+
+```bash
+npx tokenprof init --mode team
+# then run the printed install command, for example:
+npm install --save-dev tokenprof@2.1.0
+```
+
+Team mode pins the current tokenprof version in `devDependencies` and writes shareable Cursor hooks that call `node .cursor/tokenprof-hook.js <event>`. That wrapper runs `node_modules/tokenprof` when it is installed. If `node_modules/tokenprof` is missing, the hook exits 0 and records nothing, so a teammate who has not installed yet is not blocked.
+
+tokenprof itself stays local and does not call the network. It detects npm, pnpm, yarn, or bun from the lockfile and prints the exact install command. It runs that command only after you confirm, or when you pass `--yes`.
+
+**Commit:** `.cursor/hooks.json`, `.cursor/tokenprof-hook.js`, `package.json`, the lockfile, and optionally `.tokenprof/config.json`.
+
+**Keep private:** `.tokenprof/sessions.jsonl`, `.tokenprof/annotations.json`, `.tokenprof/reports/`, and `.tokenprof/runtime/`.
+
+`.tokenprof/config.json` can set `"redact": true` and `pricing` overrides keyed by model id (`input`, `output`, `cacheRead`, `cacheWrite`, USD per 1M tokens).
+
+If Personal hooks are already installed, Team init replaces them so the same session is not recorded twice.
+
+`tokenprof uninstall` removes Personal or Team hooks. Team uninstall also deletes the wrapper and the `tokenprof` devDependency entry. Session files are left in place.
+
 ## Commands
+
+### `tokenprof init [--mode personal|team] [--yes] [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]`
+
+Installs hooks for this workspace. Personal is the default. Team mode is described in [Use it with your team](#use-it-with-your-team).
 
 ### `tokenprof update [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]`
 
@@ -331,7 +359,8 @@ When `input_tokens >= cache_read_input_tokens` (Cursor stop-hook style), `input_
 ## Privacy & local-first
 
 - Data stays in `.tokenprof/sessions.jsonl` inside your repo workspace
-- `init` gitignores `.tokenprof/` and `.cursor/hooks.json` because both contain machine-local paths
+- Personal `init` gitignores `.tokenprof/` and `.cursor/hooks.json` because both contain machine-local paths
+- Team `init` commits the hook wrapper and `.cursor/hooks.json`, and gitignores session data while allowing `.tokenprof/config.json`
 - `.claude/settings.json` is left tracked: Claude Code stores project settings there beside tokenprof hooks
 - Session data stays local. User-facing commands may ask the npm registry for the published tokenprof version; Cursor hooks do not. `tokenprof ui` itself stays offline
 - `tokenprof ui` binds to `127.0.0.1` only; `--redact` locks the local API against raw path leakage

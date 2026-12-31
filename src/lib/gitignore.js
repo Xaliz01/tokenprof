@@ -6,8 +6,20 @@ const path = require('node:path');
 const TOKENPROF_ENTRY = '.tokenprof/';
 const HOOKS_ENTRY = '.cursor/hooks.json';
 const GITIGNORE_ENTRIES = [TOKENPROF_ENTRY, HOOKS_ENTRY];
+const TEAM_GITIGNORE_ENTRIES = [
+  '.tokenprof/sessions.jsonl',
+  '.tokenprof/annotations.json',
+  '.tokenprof/reports/',
+  '.tokenprof/runtime/',
+  '!.tokenprof/config.json',
+];
 
-function ensureGitignore(workspaceRoot) {
+function ensureGitignore(workspaceRoot, options = {}) {
+  if (options.mode === 'team') return ensureTeamGitignore(workspaceRoot);
+  return ensurePersonalGitignore(workspaceRoot);
+}
+
+function ensurePersonalGitignore(workspaceRoot) {
   const gitignorePath = path.join(workspaceRoot, '.gitignore');
   let content = '';
   let existed = false;
@@ -44,6 +56,48 @@ function ensureGitignore(workspaceRoot) {
     updated: true,
     added: missing,
     entries: GITIGNORE_ENTRIES,
+  };
+}
+
+function ensureTeamGitignore(workspaceRoot) {
+  const gitignorePath = path.join(workspaceRoot, '.gitignore');
+  let content = '';
+  let existed = false;
+  if (fs.existsSync(gitignorePath)) {
+    existed = true;
+    content = fs.readFileSync(gitignorePath, 'utf8');
+  }
+
+  const lines = String(content || '').split(/\r?\n/);
+  const kept = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    // Team hooks are committed, and config.json must stay commitable.
+    if (trimmed === '.tokenprof/' || trimmed === '.tokenprof' || trimmed === '/.tokenprof/' || trimmed === '/.tokenprof') {
+      continue;
+    }
+    if (trimmed === HOOKS_ENTRY || trimmed === '.cursor/hooks.json') {
+      continue;
+    }
+    kept.push(line);
+  }
+  let next = kept.join('\n');
+  if (next.length > 0 && !next.endsWith('\n')) next += '\n';
+
+  const missing = TEAM_GITIGNORE_ENTRIES.filter((entry) => !hasIgnoreEntry(next, entry));
+  if (missing.length) {
+    if (!hasTokenprofBlock(next)) next += '\n# tokenprof local files\n';
+    for (const entry of missing) next += `${entry}\n`;
+  }
+
+  const updated = next !== content;
+  if (updated) fs.writeFileSync(gitignorePath, next, 'utf8');
+  return {
+    path: gitignorePath,
+    created: !existed,
+    updated,
+    added: missing,
+    entries: TEAM_GITIGNORE_ENTRIES,
   };
 }
 
@@ -89,4 +143,6 @@ module.exports = {
   TOKENPROF_ENTRY,
   HOOKS_ENTRY,
   GITIGNORE_ENTRIES,
+  TEAM_GITIGNORE_ENTRIES,
+  ensureTeamGitignore,
 };

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0
+
+`tokenprof init` can install in Personal or Team mode.
+
+Personal mode is unchanged: hooks stay local to the current user, with a copied runtime under `.tokenprof/runtime/`.
+
+Team mode pins `tokenprof` in `devDependencies`, writes a committed Cursor hooks config that calls `node_modules/tokenprof`, and no-ops when that package is missing so a teammate's agent is never blocked. tokenprof itself does not use the network: it prints the package-manager install command, and runs that command only after confirmation or `--yes`. Session data stays gitignored; `.tokenprof/config.json` may be committed for shared settings such as default `--redact` and pricing overrides.
+
 ## 2.0.0
 
 BREAKING: removed `optimize`
