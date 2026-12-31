@@ -5,9 +5,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { buildUiData } = require('../lib/ui-data');
-const { buildOptimizeData } = require('../lib/optimize');
-const { buildUiLoop } = require('../lib/ui-loop');
-const { buildOptimizeVerdict } = require('../lib/optimize-verdict');
 const { runAudit, redactAuditResult, buildAuditPrompt } = require('../lib/audit');
 const { createRedactor } = require('../lib/redact');
 const { resolveWorkspaceRoot } = require('../lib/workspace');
@@ -179,11 +176,6 @@ function createUiServer(options = {}) {
           redact: redactLocked,
           requestRedact: redactLocked ? true : requestRedact,
         });
-        payload.loop = buildUiLoop({
-          ...dataOptions,
-          redact: redactLocked,
-          requestRedact: redactLocked ? true : requestRedact,
-        });
         if (method === 'HEAD') {
           const body = JSON.stringify(payload);
           res.writeHead(200, {
@@ -195,88 +187,6 @@ function createUiServer(options = {}) {
           return;
         }
         sendJson(res, 200, payload);
-        return;
-      }
-
-      if (pathname === '/api/optimize') {
-        const requestRedact =
-          query.redact === '1' || query.redact === 'true' || query.redact === 'yes';
-        try {
-          const payload = buildOptimizeData({
-            ...dataOptions,
-            session: query.session || null,
-            redact: redactLocked,
-            requestRedact: redactLocked ? true : requestRedact,
-          });
-          if (method === 'HEAD') {
-            const body = JSON.stringify(payload);
-            res.writeHead(200, {
-              'Content-Type': 'application/json; charset=utf-8',
-              'Cache-Control': 'no-store',
-              'Content-Length': Buffer.byteLength(body),
-            });
-            res.end();
-            return;
-          }
-          sendJson(res, 200, payload);
-        } catch (err) {
-          const code = err && err.code;
-          const status = code === 'SESSION_NOT_FOUND' || code === 'AMBIGUOUS_SESSION' ? 404 : 500;
-          sendJson(res, status, {
-            error: err && err.message ? err.message : String(err),
-          });
-        }
-        return;
-      }
-
-      if (pathname === '/api/verdict') {
-        const before = query.before || query.a || '';
-        const after = query.after || query.b || '';
-        if (!before || !after) {
-          sendJson(res, 400, { error: 'before and after session ids are required' });
-          return;
-        }
-        try {
-          const payload = buildOptimizeVerdict({
-            ...dataOptions,
-            before,
-            after,
-            task: query.task || null,
-          });
-          const requestRedact =
-            query.redact === '1' || query.redact === 'true' || query.redact === 'yes';
-          if (redactLocked || requestRedact) {
-            payload.redact = true;
-            if (payload.task_id) payload.task_id = 'task';
-            if (payload.before) payload.before.task_id = payload.before.task_id ? 'task' : null;
-            if (payload.after) payload.after.task_id = payload.after.task_id ? 'task' : null;
-            if (payload.bench && Array.isArray(payload.bench.tasks)) {
-              payload.bench = {
-                tasks: payload.bench.tasks.map((task, i) => ({
-                  ...task,
-                  task_id: `task-${i + 1}`,
-                })),
-              };
-            }
-          }
-          if (method === 'HEAD') {
-            const body = JSON.stringify(payload);
-            res.writeHead(200, {
-              'Content-Type': 'application/json; charset=utf-8',
-              'Cache-Control': 'no-store',
-              'Content-Length': Buffer.byteLength(body),
-            });
-            res.end();
-            return;
-          }
-          sendJson(res, 200, payload);
-        } catch (err) {
-          const code = err && err.code;
-          const status = code === 'SESSION_NOT_FOUND' || code === 'AMBIGUOUS_SESSION' ? 404 : 500;
-          sendJson(res, status, {
-            error: err && err.message ? err.message : String(err),
-          });
-        }
         return;
       }
 

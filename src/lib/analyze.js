@@ -1271,6 +1271,7 @@ function experimentForHotFiles(hotFiles) {
     parts.push('Re-read a file only after it changed or when a different region is needed.');
   }
   parts.push('Do not chase an audit score.');
+  parts.push('After any change, re-run a comparable task and verify the measured delta with `tokenprof compare`.');
   return parts.join(' ');
 }
 
@@ -1412,7 +1413,7 @@ function adviseFromSessions(analyses) {
       title: 'Noisy shell output flooding context',
       evidence: `${totals.largeShellSessions}/${n} session(s) had shell outputs ≥5KB (largest ${Math.round(totals.maxShell / 1024)}KB)${formatImpactSuffix(totals.shellImpact)}.`,
       experiment:
-        'Filter noisy commands at the source with native flags or short pipes (`--silent`, `--testPathPattern`, `| tail -n 60`). Constrain the command that runs; do not redirect full logs to a temp file and Read them back.',
+        'The measured sessions already recorded large shell outputs. Quiet the command that produced them, then re-run a comparable task and check the delta with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.largeShellSessionIds),
     });
   }
@@ -1458,7 +1459,7 @@ function adviseFromSessions(analyses) {
       title: 'Large prompt volume per turn',
       evidence: `Average input is ${avgPromptPerTurn} tokens per LLM turn across ${measuredLabel} measured session(s). Cache-hit rate is ${cacheShare}% — higher is better, and it does not cancel a large baseline prompt. Estimated spend ${formatCost(totals.totalCost)}.`,
       experiment:
-        'Do not add another always-on rule. On a long session, most tokens/turn usually come from accumulated history and early tool output. Split long tasks or start a new chat between subtasks, quiet early shell dumps, and shorten `.cursor/rules` only when those files are a material share of the prompt. Compare with `tokenprof compare`.',
+        'Measured input tokens per turn are high. Inspect the session with `tokenprof inspect` to see whether history, tool output, or always-on files dominate. Change one lever, re-run a comparable task, and verify the delta with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.largePromptSessionIds),
     });
   }
@@ -1470,7 +1471,7 @@ function adviseFromSessions(analyses) {
       title: 'Search-heavy sessions',
       evidence: `${totals.highGrepSessions}/${n} session(s) ran ≥15 Greps (avg ${Math.round(totals.grepTotal / n)} Greps/session).`,
       experiment:
-        'Prefer one precise Grep with a tight path/glob, or point the agent at known entry files from your mental model of the repo.',
+        'The measured sessions ran many Grep calls. After a comparable re-run, check whether Grep count and cost moved with `tokenprof compare`.',
       session_ids: sessionIdsOrAll(totals.highGrepSessionIds),
     });
   }
@@ -1495,7 +1496,7 @@ function adviseFromSessions(analyses) {
       title: NO_WASTE_TITLE,
       evidence: `${n} session(s) look relatively efficient (avg ${avgExplorationBefore} Read/Grep calls before first Write, cache-hit ${cacheShare}%, total estimated cost ${formatCost(totals.totalCost)}).`,
       experiment:
-        'No new coding-agent rule is needed. Capture more sessions before changing always-on context.',
+        'Measured sessions look relatively efficient. Capture more sessions, and use `tokenprof compare` before treating any workflow change as an improvement.',
       session_ids: totals.allSessionIds.slice(),
     });
   }

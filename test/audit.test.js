@@ -629,6 +629,8 @@ describe('audit — prompt builder', () => {
     assert.ok(prompt.includes('High-priority') || prompt.includes('Medium-priority'));
     assert.ok(prompt.includes('.cursorignore'));
     assert.ok(prompt.includes('tokenprof audit'));
+    assert.ok(prompt.includes('does not claim a token saving'));
+    assert.ok(prompt.includes('tokenprof compare'));
   });
 
   it('clean repo prompt says no issues', () => {

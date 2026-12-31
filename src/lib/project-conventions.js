@@ -408,7 +408,7 @@ function observedHints(observed) {
 }
 
 /**
- * Discover durable, local project conventions for an optimize brief.
+ * Discover durable, local project conventions for audit findings.
  * Reads well-known manifests and existing agent files; never walks the source tree.
  * Session events contribute observed commands (test, lint, git, GitHub CLI).
  */

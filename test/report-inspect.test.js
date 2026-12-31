@@ -12,6 +12,36 @@ const {
   sampleSessionB,
 } = require('./helpers');
 
+describe('CLI version and help', () => {
+  it('prints the package version', () => {
+    const result = runCli(['--version']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), require('../package.json').version);
+    assert.equal(require('../package.json').version, '2.0.0');
+  });
+
+  it('help lists profiler commands and omits optimize', () => {
+    const result = runCli(['--help']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /tokenprof report/);
+    assert.match(result.stdout, /tokenprof inspect/);
+    assert.match(result.stdout, /tokenprof compare/);
+    assert.match(result.stdout, /tokenprof advise/);
+    assert.match(result.stdout, /tokenprof audit/);
+    assert.match(result.stdout, /tokenprof ui/);
+    assert.doesNotMatch(result.stdout, /optimize/);
+    assert.doesNotMatch(result.stdout, /--session <id>/);
+    assert.doesNotMatch(result.stdout, /--check-rule/);
+    assert.doesNotMatch(result.stdout, /--verdict/);
+  });
+
+  it('rejects the removed optimize command', () => {
+    const result = runCli(['optimize']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Unknown command "optimize"/);
+  });
+});
+
 describe('report / inspect / compare / advise', () => {
   let dir;
 
