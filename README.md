@@ -81,7 +81,7 @@ npx tokenprof uninstall
 ```bash
 npx tokenprof init --mode team
 # then run the printed install command, for example:
-npm install --save-dev tokenprof@2.1.0
+npm install --save-dev tokenprof@2.1.1
 ```
 
 Team mode pins the current tokenprof version in `devDependencies` and writes shareable Cursor hooks that call `node .cursor/tokenprof-hook.js <event>`. That wrapper runs `node_modules/tokenprof` when it is installed. If `node_modules/tokenprof` is missing, the hook exits 0 and records nothing, so a teammate who has not installed yet is not blocked.

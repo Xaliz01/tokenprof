@@ -206,6 +206,17 @@ function resolveInitCommand(args, workspaceRoot) {
 }
 
 function gitignoreMessage(gi) {
+  if (gi.mode === 'team') {
+    const ignored = gi.entries.filter((entry) => !String(entry).startsWith('!'));
+    const kept = gi.entries
+      .filter((entry) => String(entry).startsWith('!'))
+      .map((entry) => String(entry).slice(1));
+    const ignoreLine = gi.updated
+      ? `Updated ${gi.path} to ignore ${ignored.join(', ')}`
+      : `${ignored.join(', ')} already ignored in ${gi.path}`;
+    if (!kept.length) return ignoreLine;
+    return `${ignoreLine}\nKept in Git: ${kept.join(', ')}`;
+  }
   if (gi.updated) {
     return `Updated ${gi.path} to ignore ${gi.entries.join(' and ')}`;
   }
