@@ -64,14 +64,23 @@ function isCopiedRuntimeRoot(workspaceRoot, root = packageRoot()) {
  * Safe to call when the current process is already running from that copy:
  * files are staged in a sibling temp dir before the previous copy is replaced.
  */
+function installRuntimeAt(dest, sourceRoot = packageRoot()) {
+  return copyRuntime(dest, sourceRoot);
+}
+
 function installRuntime(workspaceRoot, sourceRoot = packageRoot()) {
   const dest = runtimeDir(workspaceRoot);
+  return copyRuntime(dest, sourceRoot, workspaceRoot);
+}
+
+function copyRuntime(dest, sourceRoot = packageRoot(), workspaceRoot = null) {
   const tmp = `${dest}.tmp`;
   const resolvedSource = path.resolve(sourceRoot);
   const resolvedDest = path.resolve(dest);
   const copyFrom = resolvedSource === resolvedDest ? dest : resolvedSource;
 
-  fs.mkdirSync(tokenprofDir(workspaceRoot), { recursive: true });
+  if (workspaceRoot) fs.mkdirSync(tokenprofDir(workspaceRoot), { recursive: true });
+  else fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.rmSync(tmp, { recursive: true, force: true });
   fs.mkdirSync(tmp, { recursive: true });
 
@@ -89,7 +98,7 @@ function installRuntime(workspaceRoot, sourceRoot = packageRoot()) {
 
   fs.rmSync(dest, { recursive: true, force: true });
   fs.renameSync(tmp, dest);
-  return runtimeBinPath(workspaceRoot);
+  return path.join(dest, 'bin', 'tokenprof.js');
 }
 
 /**
@@ -163,6 +172,7 @@ module.exports = {
   compareVersions,
   isCopiedRuntimeRoot,
   installRuntime,
+  installRuntimeAt,
   maybeRefreshRuntime,
   refreshRuntimeMessage,
 };

@@ -51,14 +51,15 @@ describe('multi-root workspace resolution', () => {
       });
     });
 
-    it('init in repoB embeds --root repoB even when sibling roots exist', () => {
+    it('init in repoB writes user hooks and never the workspace hooks file', () => {
       const result = runCli(['init'], { cwd: repoB });
       assert.equal(result.status, 0, result.stderr);
-      const data = readHooksJson(repoB);
+      assert.equal(fs.existsSync(path.join(repoB, '.cursor', 'hooks.json')), false);
+      const { homeFor } = require('./helpers');
+      const { userHooksPath } = require('../src/lib/user-hook');
+      const data = JSON.parse(fs.readFileSync(userHooksPath(homeFor(repoB)), 'utf8'));
       for (const event of ['postToolUse', 'afterShellExecution', 'afterAgentResponse', 'stop', 'preCompact', 'subagentStart', 'subagentStop']) {
-        const cmd = data.hooks[event][0].command;
-        assert.match(cmd, new RegExp(`hook ${event}`));
-        assert.ok(cmd.includes(`--root ${shellQuote(repoB)}`) || cmd.includes(`--root ${repoB}`));
+        assert.match(data.hooks[event][0].command, /tokenprof-hook\.cjs/);
       }
     });
 
@@ -330,15 +331,16 @@ describe('multi-root workspace resolution', () => {
       const init = runCli(['init', '--local'], { cwd: repoB });
       assert.equal(init.status, 0, init.stderr);
 
-      const installed = readHooksJson(repoB);
+      const { homeFor } = require('./helpers');
+      const { userHooksPath } = require('../src/lib/user-hook');
+      const installed = JSON.parse(fs.readFileSync(userHooksPath(homeFor(repoB)), 'utf8'));
       const stopCmd = installed.hooks.stop.find(isTokenprofHook).command;
       assert.ok(stopCmd.includes(process.execPath) || stopCmd.includes(shellQuote(process.execPath)));
-      assert.ok(stopCmd.includes('--root'));
-      assert.ok(stopCmd.includes(repoB));
+      assert.match(stopCmd, /tokenprof-hook\.cjs/);
 
       const uninstall = runCli(['uninstall'], { cwd: repoB });
       assert.equal(uninstall.status, 0, uninstall.stderr);
-      const after = readHooksJson(repoB);
+      const after = JSON.parse(fs.readFileSync(userHooksPath(homeFor(repoB)), 'utf8'));
       assert.ok(!(after.hooks.stop || []).some(isTokenprofHook));
       assert.ok(!(after.hooks.postToolUse || []).some(isTokenprofHook));
       assert.ok(!(after.hooks.afterShellExecution || []).some(isTokenprofHook));

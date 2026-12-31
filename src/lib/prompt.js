@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const readline = require('node:readline');
 
 let shared = null;
@@ -11,11 +12,30 @@ function stdinIsTty() {
   return Boolean(process.stdin.isTTY);
 }
 
+function stdoutIsTty() {
+  if (process.env.TOKENPROF_FORCE_TTY === '1') return true;
+  return Boolean(process.stdout.isTTY);
+}
+
+function canPrompt() {
+  return stdinIsTty() && stdoutIsTty();
+}
+
+function writePrompt(text) {
+  const chunk = String(text);
+  try {
+    fs.writeSync(1, chunk);
+  } catch {
+    process.stdout.write(chunk);
+  }
+}
+
 function ensureReader() {
   if (shared) return shared;
   shared = readline.createInterface({
     input: process.stdin,
     crlfDelay: Infinity,
+    terminal: false,
   });
   shared.on('line', (line) => {
     const waiter = pending.shift();
@@ -35,13 +55,38 @@ function readLine() {
   return new Promise((resolve) => pending.push(resolve));
 }
 
+function closePrompt() {
+  const rl = shared;
+  shared = null;
+  if (rl) {
+    try {
+      rl.close();
+    } catch {
+      // The interface may already be closed.
+    }
+  }
+  while (pending.length) pending.shift()('');
+  buffered.length = 0;
+  try {
+    if (typeof process.stdin.pause === 'function') process.stdin.pause();
+    if (typeof process.stdin.unref === 'function') process.stdin.unref();
+  } catch {
+    // stdin may already be closed.
+  }
+}
+
 async function ask(question) {
-  process.stdout.write(question);
-  return readLine();
+  writePrompt(question);
+  try {
+    return await readLine();
+  } finally {
+    // Keep the reader for a following question in the same command.
+    // The command runner closes it when the command finishes.
+  }
 }
 
 async function promptInitMode() {
-  process.stdout.write(
+  writePrompt(
     [
       'Install mode:',
       '  1) Personal (default) — hooks for this user only',
@@ -61,7 +106,10 @@ async function promptYesNo(question) {
 
 module.exports = {
   stdinIsTty,
+  stdoutIsTty,
+  canPrompt,
   ask,
   promptInitMode,
   promptYesNo,
+  closePrompt,
 };

@@ -5,10 +5,24 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { makeTempWorkspace, rmTemp, runCli } = require('./helpers');
+const { makeTempWorkspace, homeFor, rmTemp, runCli } = require('./helpers');
 const { hasTokenprofEntry, hasHooksEntry } = require('../src/lib/gitignore');
 const { isTokenprofHook, readHooksJson } = require('../src/lib/hooks');
-const { runtimeBinPath, runtimeDir } = require('../src/lib/runtime');
+const { userRuntimeBinPath, userRuntimeDir, userHooksPath } = require('../src/lib/user-hook');
+
+function readUserHooks(dir) {
+  return JSON.parse(fs.readFileSync(userHooksPath(homeFor(dir)), 'utf8'));
+}
+
+function withHome(dir, fn) {
+  const previous = process.env.HOME;
+  process.env.HOME = homeFor(dir);
+  try {
+    return fn();
+  } finally {
+    process.env.HOME = previous;
+  }
+}
 const { readEvents } = require('../src/lib/storage');
 
 describe('init / uninstall', () => {
@@ -22,36 +36,28 @@ describe('init / uninstall', () => {
     rmTemp(dir);
   });
 
-  it('creates hooks.json with pinned runtime commands for every Cursor event', () => {
+  it('creates user hooks with a pinned runtime command and never writes the workspace hooks file', () => {
     const result = runCli(['init'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
 
-    const hooksPath = path.join(dir, '.cursor', 'hooks.json');
-    assert.ok(fs.existsSync(hooksPath));
-    const data = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+    assert.equal(fs.existsSync(path.join(dir, '.cursor', 'hooks.json')), false);
+    const data = readUserHooks(dir);
     assert.equal(data.version, 1);
-    assert.ok(Array.isArray(data.hooks.postToolUse));
-    assert.ok(Array.isArray(data.hooks.afterShellExecution));
-    assert.ok(Array.isArray(data.hooks.afterAgentResponse));
-    assert.ok(Array.isArray(data.hooks.stop));
-    assert.ok(Array.isArray(data.hooks.preCompact));
-    assert.ok(Array.isArray(data.hooks.subagentStart));
-    assert.ok(Array.isArray(data.hooks.subagentStop));
-    assert.ok(data.hooks.postToolUse.every(isTokenprofHook));
-
-    const runtimeBin = runtimeBinPath(dir);
-    assert.ok(fs.existsSync(runtimeBin));
     for (const event of ['postToolUse', 'afterShellExecution', 'afterAgentResponse', 'stop', 'preCompact', 'subagentStart', 'subagentStop']) {
-      const cmd = data.hooks[event][0].command;
-      assert.ok(cmd.startsWith(process.execPath) || cmd.startsWith(`'${process.execPath}'`));
-      assert.match(cmd, /tokenprof\.js hook /);
-      assert.match(cmd, new RegExp(`hook ${event}`));
-      assert.ok(cmd.includes(runtimeBin) || cmd.includes(`'${runtimeBin}'`));
+      assert.ok(Array.isArray(data.hooks[event]));
+      assert.ok(data.hooks[event].every(isTokenprofHook));
     }
+
+    const runtimeBin = withHome(dir, () => userRuntimeBinPath());
+    assert.ok(fs.existsSync(runtimeBin));
+    const cmd = data.hooks.postToolUse[0].command;
+    assert.ok(cmd.startsWith(process.execPath) || cmd.startsWith(`'${process.execPath}'`));
+    assert.match(cmd, /tokenprof-hook\.cjs/);
+    assert.equal(data.hooks.stop[0].command, cmd);
     assert.match(result.stdout, /runtime:/);
     assert.match(result.stdout, /version:/);
     const runtimePkg = JSON.parse(
-      fs.readFileSync(path.join(runtimeDir(dir), 'package.json'), 'utf8')
+      fs.readFileSync(path.join(withHome(dir, () => userRuntimeDir()), 'package.json'), 'utf8')
     );
     assert.equal(runtimePkg.version, require('../package.json').version);
     assert.equal(fs.existsSync(path.join(dir, 'package.json')), false);
@@ -69,7 +75,7 @@ describe('init / uninstall', () => {
     };
     const hook = spawnSync(
       process.execPath,
-      [runtimeBinPath(dir), 'hook', 'postToolUse', '--root', dir],
+      [withHome(dir, () => userRuntimeBinPath()), 'hook', 'postToolUse', '--root', dir],
       { cwd: dir, input: JSON.stringify(payload), encoding: 'utf8' }
     );
     assert.equal(hook.status, 0, hook.stderr);
@@ -80,7 +86,7 @@ describe('init / uninstall', () => {
 
   it('re-running init refreshes the copied runtime in place', () => {
     runCli(['init'], { cwd: dir });
-    const marker = path.join(runtimeDir(dir), 'src', 'cli.js');
+    const marker = path.join(withHome(dir, () => userRuntimeDir()), 'src', 'cli.js');
     fs.writeFileSync(marker, 'stale-runtime\n', 'utf8');
 
     const again = runCli(['init'], { cwd: dir });
@@ -94,32 +100,33 @@ describe('init / uninstall', () => {
     const first = runCli(['init'], { cwd: dir });
     assert.equal(first.status, 0, first.stderr);
 
-    const again = spawnSync(process.execPath, [runtimeBinPath(dir), 'init'], {
+    const again = spawnSync(process.execPath, [withHome(dir, () => userRuntimeBinPath()), 'init'], {
       cwd: dir,
       encoding: 'utf8',
+      env: { ...process.env, HOME: homeFor(dir), USERPROFILE: homeFor(dir) },
     });
     assert.equal(again.status, 0, again.stderr);
-    assert.ok(fs.existsSync(runtimeBinPath(dir)));
-    const data = readHooksJson(dir);
-    assert.ok(data.hooks.stop[0].command.includes(runtimeBinPath(dir)));
+    assert.ok(fs.existsSync(withHome(dir, () => userRuntimeBinPath())));
+    const data = readUserHooks(dir);
+    assert.match(data.hooks.stop[0].command, /tokenprof-hook\.cjs/);
   });
 
   it('keeps --local as an alias for the pinned default install', () => {
     const result = runCli(['init', '--local'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
-    const data = readHooksJson(dir);
+    const data = readUserHooks(dir);
     const cmd = data.hooks.postToolUse.find(isTokenprofHook).command;
     assert.ok(cmd.startsWith(process.execPath) || cmd.startsWith(`'${process.execPath}'`));
-    assert.match(cmd, /tokenprof\.js hook postToolUse/);
-    assert.ok(cmd.includes(runtimeBinPath(dir)));
+    assert.match(cmd, /tokenprof-hook\.cjs/);
+    assert.equal(fs.existsSync(path.join(dir, '.cursor', 'hooks.json')), false);
   });
 
   it('installs PATH-based hooks with --global', () => {
     const result = runCli(['init', '--global'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
-    const data = readHooksJson(dir);
-    assert.match(data.hooks.postToolUse[0].command, /^tokenprof hook postToolUse/);
-    assert.equal(fs.existsSync(runtimeDir(dir)), false);
+    const data = readUserHooks(dir);
+    assert.equal(data.hooks.postToolUse[0].command, 'tokenprof hook');
+    assert.equal(fs.existsSync(path.join(dir, '.tokenprof', 'runtime')), false);
   });
 
   it('rejects combining --global and --local', () => {
@@ -129,10 +136,14 @@ describe('init / uninstall', () => {
   });
 
   it('merges safely with existing non-tokenprof hooks', () => {
-    const cursorDir = path.join(dir, '.cursor');
-    fs.mkdirSync(cursorDir, { recursive: true });
+    const userCursor = path.join(homeFor(dir), '.cursor');
+    fs.mkdirSync(userCursor, { recursive: true });
+    const workspaceHooks = path.join(dir, '.cursor', 'hooks.json');
+    fs.mkdirSync(path.dirname(workspaceHooks), { recursive: true });
+    const workspaceBody = JSON.stringify({ version: 1, hooks: { postToolUse: [{ command: 'echo workspace-hook' }] } }, null, 2) + '\n';
+    fs.writeFileSync(workspaceHooks, workspaceBody);
     fs.writeFileSync(
-      path.join(cursorDir, 'hooks.json'),
+      path.join(userCursor, 'hooks.json'),
       JSON.stringify(
         {
           version: 1,
@@ -149,11 +160,11 @@ describe('init / uninstall', () => {
     const result = runCli(['init'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
 
-    const data = readHooksJson(dir);
+    assert.equal(fs.readFileSync(workspaceHooks, 'utf8'), workspaceBody);
+    const data = readUserHooks(dir);
     assert.equal(data.hooks.beforeSubmitPrompt[0].command, 'echo keep-me');
     assert.ok(data.hooks.postToolUse.some((h) => h.command === 'echo custom-hook'));
     assert.ok(data.hooks.postToolUse.some(isTokenprofHook));
-    assert.match(data.hooks.postToolUse.find(isTokenprofHook).command, /tokenprof\.js hook postToolUse/);
   });
 
   it('supports --command custom invocation and embeds --root', () => {
@@ -161,44 +172,41 @@ describe('init / uninstall', () => {
       cwd: dir,
     });
     assert.equal(result.status, 0, result.stderr);
-    const data = readHooksJson(dir);
+    const data = readUserHooks(dir);
     assert.equal(
       data.hooks.stop[0].command,
-      `/opt/node/bin/node /opt/tokenprof/bin/tokenprof.js hook stop --root ${dir}`
+      '/opt/node/bin/node /opt/tokenprof/bin/tokenprof.js hook'
     );
-    assert.equal(fs.existsSync(runtimeDir(dir)), false);
+    assert.equal(fs.existsSync(path.join(dir, '.cursor', 'hooks.json')), false);
   });
 
-  it('embeds --root <workspace> in every generated hook command', () => {
+  it('uses one stable user hook command for every event', () => {
     const result = runCli(['init'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
-    const data = readHooksJson(dir);
+    const data = readUserHooks(dir);
+    const commands = new Set();
     for (const event of ['postToolUse', 'afterShellExecution', 'afterAgentResponse', 'stop', 'preCompact', 'subagentStart', 'subagentStop']) {
-      const cmd = data.hooks[event][0].command;
-      assert.match(cmd, new RegExp(`hook ${event}`));
-      assert.match(cmd, /--root /);
-      assert.ok(cmd.includes(dir), `expected --root to include workspace path in: ${cmd}`);
+      commands.add(data.hooks[event][0].command);
     }
+    assert.equal(commands.size, 1);
+    assert.equal(fs.existsSync(path.join(dir, '.cursor', 'hooks.json')), false);
   });
 
-  it('adds .tokenprof/ and .cursor/hooks.json to .gitignore without duplicates', () => {
+  it('adds .tokenprof/ to .gitignore without duplicates', () => {
     fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
     runCli(['init'], { cwd: dir });
     runCli(['init'], { cwd: dir });
     const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
     assert.ok(hasTokenprofEntry(gi));
-    assert.ok(hasHooksEntry(gi));
     assert.equal((gi.match(/^\.tokenprof\/$/gm) || []).length, 1);
-    assert.equal((gi.match(/^\.cursor\/hooks\.json$/gm) || []).length, 1);
     assert.match(gi, /node_modules\//);
   });
 
-  it('adds only the missing gitignore entry when .tokenprof/ is already ignored', () => {
+  it('leaves .tokenprof/ ignored when it is already present', () => {
     fs.writeFileSync(path.join(dir, '.gitignore'), '.tokenprof/\n');
     runCli(['init'], { cwd: dir });
     const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
     assert.ok(hasTokenprofEntry(gi));
-    assert.ok(hasHooksEntry(gi));
     assert.equal((gi.match(/^\.tokenprof\/$/gm) || []).length, 1);
   });
 
@@ -206,11 +214,10 @@ describe('init / uninstall', () => {
     runCli(['init'], { cwd: dir });
     const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
     assert.ok(hasTokenprofEntry(gi));
-    assert.ok(hasHooksEntry(gi));
   });
 
   it('uninstall removes only tokenprof hooks', () => {
-    const cursorDir = path.join(dir, '.cursor');
+    const cursorDir = path.join(homeFor(dir), '.cursor');
     fs.mkdirSync(cursorDir, { recursive: true });
     fs.writeFileSync(
       path.join(cursorDir, 'hooks.json'),
@@ -228,37 +235,34 @@ describe('init / uninstall', () => {
     );
 
     runCli(['init'], { cwd: dir });
-    const afterInit = readHooksJson(dir);
+    const afterInit = readUserHooks(dir);
     assert.ok(afterInit.hooks.postToolUse.length >= 2);
 
     const result = runCli(['uninstall'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
 
-    const data = readHooksJson(dir);
+    const data = readUserHooks(dir);
     assert.ok(data.hooks.postToolUse.every((h) => !isTokenprofHook(h)));
     assert.ok(data.hooks.stop.every((h) => !isTokenprofHook(h)));
     assert.equal(data.hooks.postToolUse[0].command, 'echo keep');
     assert.equal(data.hooks.stop[0].command, 'echo also-keep');
   });
 
-  it('uninstall cleanly removes hooks that include --root', () => {
+  it('uninstall cleanly removes user tokenprof hooks', () => {
     runCli(['init'], { cwd: dir });
-    const afterInit = readHooksJson(dir);
-    assert.ok(afterInit.hooks.postToolUse.every((h) => h.command.includes('--root')));
-    assert.ok(afterInit.hooks.stop.every((h) => h.command.includes('--root')));
-
+    const afterInit = readUserHooks(dir);
     afterInit.hooks.afterShellExecution.push({
       command: 'tokenprof hook afterShellExecution',
     });
     fs.writeFileSync(
-      path.join(dir, '.cursor', 'hooks.json'),
+      userHooksPath(homeFor(dir)),
       JSON.stringify(afterInit, null, 2) + '\n'
     );
 
     const result = runCli(['uninstall'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
 
-    const data = readHooksJson(dir);
+    const data = readUserHooks(dir);
     for (const event of Object.keys(data.hooks || {})) {
       assert.ok(
         (data.hooks[event] || []).every((h) => !isTokenprofHook(h)),
@@ -272,10 +276,9 @@ describe('init / uninstall', () => {
     assert.equal(result.status, 0, result.stderr);
     const settings = JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'settings.json'), 'utf8'));
     const command = settings.hooks.PostToolUse[0].hooks[0].command;
-    assert.ok(command.includes(runtimeBinPath(dir)));
+    assert.ok(command.includes(withHome(dir, () => userRuntimeBinPath())));
     assert.match(command, /--adapter claude-code/);
     const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
     assert.ok(hasTokenprofEntry(gi));
-    assert.ok(hasHooksEntry(gi));
   });
 });
