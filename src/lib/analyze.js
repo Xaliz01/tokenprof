@@ -1231,6 +1231,7 @@ function compareSessions(a, b) {
     turn_source_a: a.turn_source || null,
     turn_source_b: b.turn_source || null,
     turn_warning: compareTurnWarning(a, b),
+    subagent_warning: compareSubagentWarning(a, b),
   };
 }
 
@@ -1238,10 +1239,28 @@ function compareTurnWarning(a, b) {
   const sides = [];
   if (turnsAreEstimated(a && a.turn_source)) sides.push('A');
   if (turnsAreEstimated(b && b.turn_source)) sides.push('B');
+  if (!sides.length) return null;
+  const measured = [a, b].some((analysis) => sessionUsedSubagents(analysis))
+    ? 'Parent token totals stay measured, but they exclude subagent usage.'
+    : 'Cost and tokens are the reliable comparison metric.';
   return (
     `Turn counts on ${sides.join(' and ')} are estimated` +
     ` (${sides.map((side) => `${side}: ${turnSourceLabel((side === 'A' ? a : b).turn_source)}`).join('; ')}). ` +
-    'Cost and tokens are the reliable comparison metric.'
+    measured
+  );
+}
+
+function sessionUsedSubagents(analysis) {
+  const sub = (analysis && analysis.subagents) || {};
+  return (sub.started || 0) > 0 || (sub.children || []).length > 0 || (sub.subagent_tool_calls || 0) > 0;
+}
+
+function compareSubagentWarning(a, b) {
+  if (!sessionUsedSubagents(a) && !sessionUsedSubagents(b)) return null;
+  return (
+    'Measured cost and tokens are parent-only. Cursor does not add subagent usage to those totals, ' +
+    'so a session that explores in a subagent can look cheaper than it was. ' +
+    'Compare the "Cost with subagent estimate" row. That row adds a transcript estimate, not billed subagent tokens.'
   );
 }
 

@@ -259,7 +259,33 @@ describe('subagent cost estimate', () => {
     assert.equal(analysis.subagents.children[0].cost_estimate.measured, true);
     assert.equal(analysis.subagents.cost_estimate.available, false);
     assert.equal(analysis.subagents.cost_estimate.children_measured, 1);
-    assert.equal(analysis.cost_with_subagent_estimate, analysis.estimated_cost);
+    assert.equal(
+      analysis.cost_with_subagent_estimate,
+      analysis.estimated_cost + analysis.subagents.children[0].cost_estimate.estimated_cost
+    );
+  });
+
+  it('counts tool output when the child transcript ends before the next assistant message', () => {
+    const prompt = 'call mcp';
+    writeTranscript(parentTranscript(), [userMessage('parent')]);
+    writeTranscript(childTranscript(), [
+      userMessage(prompt),
+      {
+        role: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'MCP:docs:search', input: { q: 'auth' } }] },
+      },
+    ]);
+    const events = sessionEvents();
+    const childRead = events.find((event) => event.source_conversation_id === 'child-est');
+    childRead.tool = 'MCP:docs:search';
+    childRead.content_chars = 8000;
+    writeSessions(dir, events);
+
+    const analysis = analyzeSession(findSession(loadSessions(dir), 'parent-est'), { workspaceRoot: dir });
+    const toolChars = JSON.stringify({ name: 'MCP:docs:search', input: { q: 'auth' } }).length;
+    const expectedInput = charsToTokens(prompt.length) + charsToTokens(prompt.length + toolChars + 8000);
+    assert.equal(analysis.subagents.cost_estimate.input_tokens, expectedInput);
+    assert.equal(analysis.metrics.input_tokens, 1000);
   });
 
   it('falls back to recorded tool output when the transcript is missing', () => {

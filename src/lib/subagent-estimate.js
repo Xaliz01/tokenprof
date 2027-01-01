@@ -265,6 +265,7 @@ function estimateFromTranscript(messages, toolEvents) {
   };
   let contextChars = 0;
   let toolCursor = 0;
+  let pendingToolChars = 0;
 
   for (const row of messages) {
     const role = row.role || (row.message && row.message.role);
@@ -274,19 +275,28 @@ function estimateFromTranscript(messages, toolEvents) {
       continue;
     }
     if (role !== 'assistant') continue;
+    pendingToolChars = 0;
     addTurnInput(state, contextChars);
     const assistantChars = messageChars(message);
     state.outputTokens += charsToTokens(assistantChars);
     contextChars += assistantChars;
     const taken = takeToolChars(toolEvents, toolCursor, countToolUses(message));
     contextChars += taken.chars;
+    pendingToolChars = taken.chars;
     toolCursor = taken.cursor;
   }
 
   while (toolCursor < toolEvents.length) {
-    contextChars += toolPayloadChars(toolEvents[toolCursor]);
+    const extra = toolPayloadChars(toolEvents[toolCursor]);
+    contextChars += extra;
+    pendingToolChars += extra;
     toolCursor += 1;
   }
+
+  // Tool results are sent back on the next model call. If the transcript ends
+  // before that assistant message, still count the replay so a large MCP
+  // result does not disappear from the estimate.
+  if (pendingToolChars > 0) addTurnInput(state, contextChars);
 
   return finishTokenEstimate(state, toolEvents.length ? 'transcript-and-tools' : 'transcript');
 }
@@ -517,8 +527,14 @@ function combinedCost(analysis) {
   const parent = analysis && analysis.measured ? Number(analysis.estimated_cost) || 0 : null;
   const estimate = analysis && analysis.subagents && analysis.subagents.cost_estimate;
   if (parent == null) return null;
-  if (!estimate || !estimate.available) return parent;
-  return roundMoney(parent + (Number(estimate.estimated_cost) || 0));
+  let extra = 0;
+  if (estimate && estimate.available) extra += Number(estimate.estimated_cost) || 0;
+  for (const child of (analysis.subagents && analysis.subagents.children) || []) {
+    const childEstimate = child && child.cost_estimate;
+    if (childEstimate && childEstimate.measured) extra += Number(childEstimate.estimated_cost) || 0;
+  }
+  if (!extra) return parent;
+  return roundMoney(parent + extra);
 }
 
 module.exports = {

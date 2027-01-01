@@ -165,6 +165,121 @@ describe('subagent session linking for compare', () => {
     assert.equal(analysis.tools.Grep, 1);
   });
 
+  it('does not fold a later parent session into an earlier subagent window', () => {
+    writeSessions(dir, [
+      {
+        session_id: 'parent-explore',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'tool-explore',
+        subagent_type: 'explore',
+        ts: '2026-03-01T10:00:00.000Z',
+      },
+      {
+        session_id: 'parent-explore',
+        type: 'subagent_stop',
+        event: 'subagentStop',
+        subagent_id: 'tool-explore',
+        subagent_type: 'explore',
+        ts: '2026-03-01T10:00:04.000Z',
+      },
+      {
+        session_id: 'parent-explore',
+        type: 'stop',
+        event: 'stop',
+        ts: '2026-03-01T10:00:05.000Z',
+        metrics: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+      {
+        session_id: 'parent-main',
+        type: 'tool',
+        event: 'postToolUse',
+        tool: 'MCP:docs:search',
+        ts: '2026-03-01T10:00:06.000Z',
+      },
+      {
+        session_id: 'parent-main',
+        type: 'stop',
+        event: 'stop',
+        ts: '2026-03-01T10:00:07.000Z',
+        metrics: { input_tokens: 5000, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    ]);
+
+    const sessions = loadSessions(dir);
+    assert.equal(sessions.length, 2);
+    assert.deepEqual(sessions.map((session) => session.session_id).sort(), ['parent-explore', 'parent-main']);
+    const main = analyzeSession(findSession(sessions, 'parent-main'), { workspaceRoot: dir });
+    assert.equal(main.metrics.input_tokens, 5000);
+    assert.equal(main.subagents.subagent_tool_calls, 0);
+  });
+
+  it('records the subagent model and transcript path from Cursor subagent hooks', () => {
+    hook(dir, 'subagentStart', {
+      conversation_id: 'parent-model',
+      parent_conversation_id: 'parent-model',
+      subagent_id: 'tool-model',
+      subagent_type: 'explore',
+      model: 'composer-2.5',
+      subagent_model: 'claude-opus-5',
+      workspace_root: dir,
+    });
+    hook(dir, 'subagentStop', {
+      conversation_id: 'parent-model',
+      parent_conversation_id: 'parent-model',
+      subagent_id: 'tool-model',
+      subagent_type: 'explore',
+      model: 'composer-2.5',
+      subagent_model: 'claude-opus-5',
+      transcript_path: `${dir}/agent-transcripts/parent-model/parent-model.jsonl`,
+      agent_transcript_path: `${dir}/agent-transcripts/parent-model/subagents/child-model.jsonl`,
+      workspace_root: dir,
+    });
+    const events = readEvents(dir);
+    const start = events.find((event) => event.event === 'subagentStart');
+    const stop = events.find((event) => event.event === 'subagentStop');
+    assert.equal(start.model, 'claude-opus-5');
+    assert.equal(stop.model, 'claude-opus-5');
+    assert.match(stop.transcript_path, /subagents\/child-model\.jsonl$/);
+  });
+
+  it('warns that compare cost is parent-only when a session used a subagent', () => {
+    writeSessions(dir, [
+      {
+        session_id: 'parent-warn',
+        type: 'subagent_start',
+        event: 'subagentStart',
+        subagent_id: 'tool-warn',
+        subagent_type: 'explore',
+        ts: '2026-03-01T10:00:00.000Z',
+      },
+      {
+        session_id: 'parent-warn',
+        type: 'stop',
+        event: 'stop',
+        model: 'composer-2.5',
+        ts: '2026-03-01T10:00:02.000Z',
+        metrics: { input_tokens: 200, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+      {
+        session_id: 'parent-plain',
+        type: 'stop',
+        event: 'stop',
+        model: 'composer-2.5',
+        ts: '2026-03-01T11:00:00.000Z',
+        metrics: { input_tokens: 800, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    ]);
+    const comparison = compareSessions(
+      analyzeSession(findSession(loadSessions(dir), 'parent-plain'), { workspaceRoot: dir }),
+      analyzeSession(findSession(loadSessions(dir), 'parent-warn'), { workspaceRoot: dir })
+    );
+    assert.match(comparison.subagent_warning, /parent-only/);
+    assert.match(comparison.subagent_warning, /Cost with subagent estimate/);
+    const text = formatCompare(comparison);
+    assert.match(text, /parent-only/);
+  });
+
   it('compares two parent sessions by parent and subagent work', () => {
     writeSessions(dir, [
       {
