@@ -17,7 +17,7 @@ describe('CLI version and help', () => {
     const result = runCli(['--version']);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), require('../package.json').version);
-    assert.equal(require('../package.json').version, '2.1.2');
+    assert.equal(require('../package.json').version, '2.1.3');
   });
 
   it('help lists profiler commands and omits optimize', () => {

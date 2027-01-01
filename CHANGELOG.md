@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.3
+
+`tokenprof compare` warns that measured cost and tokens are parent-only when a session used a subagent, and points to `Cost with subagent estimate`. A later parent session is no longer folded into an earlier subagent window. Subagent hooks keep `subagent_model` and `agent_transcript_path`. If a child transcript ends on a tool call, the estimate still counts the recorded tool output, including MCP results. Measured child token counts are added to the combined cost when Cursor sends them.
+
 ## 2.1.2
 
 `tokenprof init` prints the Personal/Team question, reads the answer, and closes the prompt so the process exits. Personal mode writes user-level Cursor hooks and never changes `package.json` or the lockfile. Team mode uses one stable `node -e` command, which stays CommonJS when the repo sets `"type": "module"`, resolves a pnpm-linked `tokenprof`, and does not commit a hook script. Switching between personal and team removes the other setup after confirmation, or prints the commands when stdin is not a TTY. Team uninstall removes the dependency with the package manager. `tokenprof doctor` reports hook mode, files, package resolution, and the last hook event. Hook failures are appended to `.tokenprof/hook-errors.log`, with secrets redacted.
