@@ -308,6 +308,15 @@ function isSubagentLifecycle(event) {
   );
 }
 
+function isParentTurnEnd(event) {
+  return (
+    event &&
+    (event.type === 'stop' || event.event === 'stop' || event.event === 'afterAgentResponse') &&
+    !event.source_conversation_id &&
+    !event.subagent_id
+  );
+}
+
 function sessionTimeMs(session, field) {
   const ts = session && session[field];
   const ms = ts ? Date.parse(ts) : NaN;
@@ -350,6 +359,10 @@ function attachOrphanSubagentSessions(events, groupSessions) {
   for (const session of sessions) {
     if (parentIds.has(session.session_id)) continue;
     if ((session.events || []).some(isSubagentLifecycle)) continue;
+    // A later parent session can finish inside the previous subagent window.
+    // Cursor subagent conversations do not emit their own stop, so a stop
+    // means this is a separate parent session and must not be folded in.
+    if ((session.events || []).some(isParentTurnEnd)) continue;
     const start = sessionTimeMs(session, 'started_at');
     const end = sessionTimeMs(session, 'ended_at');
     if (start == null) continue;

@@ -130,7 +130,12 @@ function withSubagent(event, payload) {
     payload.childConversationId ||
     null;
   if (child) event.child_conversation_id = String(child);
-  const transcript = payload.transcript_path || payload.transcriptPath || null;
+  const transcript =
+    payload.agent_transcript_path ||
+    payload.agentTranscriptPath ||
+    payload.transcript_path ||
+    payload.transcriptPath ||
+    null;
   if (transcript) event.transcript_path = String(transcript);
   return event;
 }
@@ -442,14 +447,17 @@ function normalizeStop(payload, meta, eventName = 'stop') {
 
 function normalizeSubagent(payload, meta, eventName) {
   const metrics = extractTokenMetrics(payload);
-  const models = collectModels(payload, meta.model || payload.subagent_model || payload.model);
+  // subagentStart/subagentStop run in the parent conversation, so payload.model
+  // is the parent model. The child model is subagent_model when Cursor sends it.
+  const subagentModel = payload.subagent_model || payload.subagentModel || null;
+  const models = collectModels(payload, subagentModel || meta.model || payload.model);
   const event = {
     adapter: meta.adapter,
     event: eventName,
     type: eventName === 'subagentStop' ? 'subagent_stop' : 'subagent_start',
     session_id: meta.sessionId,
     ts: meta.ts,
-    model: models[0] || meta.model || payload.subagent_model || null,
+    model: subagentModel || models[0] || meta.model || null,
     models,
     status: payload.status || null,
     duration_ms: payload.duration_ms ?? payload.durationMs ?? null,
