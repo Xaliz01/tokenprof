@@ -44,7 +44,8 @@ async function uninstallCommandInner(args) {
   if (project.missing && user.missing && !wrapper.removed && !userWrapper.removed) {
     lines.push(`No tokenprof hooks found in ${project.file} or ${user.file}`);
   } else {
-    if (!project.missing) lines.push(`Removed ${project.removed} tokenprof hook(s) from ${project.file}`);
+    if (project.deleted) lines.push(`Deleted ${project.file} because no hooks remained`);
+    else if (!project.missing) lines.push(`Removed ${project.removed} tokenprof hook(s) from ${project.file}`);
     if (!user.missing) lines.push(`Removed ${user.removed} tokenprof hook(s) from ${user.file}`);
     lines.push('Other hooks were left intact. Session data in .tokenprof/ was not deleted.');
     if (wrapper.removed) lines.push(`Removed legacy team wrapper under ${workspaceRoot}`);

@@ -304,7 +304,8 @@ describe('2.1.2 migrations and uninstall', () => {
     assert.equal(result.status, 0, result.stderr + result.stdout);
     assert.equal(fs.readFileSync(path.join(fake.log), 'utf8').trim().split('\n').join(' '), 'remove -D tokenprof');
     assert.equal(fs.readFileSync(path.join(dir, '.tokenprof', 'sessions.jsonl'), 'utf8'), '{"session_id":"keep"}\n');
-    assert.equal(fs.existsSync(path.join(dir, '.cursor', 'hooks.json')) ? JSON.stringify(JSON.parse(fs.readFileSync(path.join(dir, '.cursor', 'hooks.json'), 'utf8'))).includes('tokenprof') : false, false);
+    assert.equal(fs.existsSync(path.join(dir, '.cursor', 'hooks.json')), false);
+    assert.match(result.stdout, /project hooks: deleted/);
     assert.ok(readUserHooks(dir).hooks.stop);
   });
 

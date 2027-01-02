@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.4
+
+Switching from team hooks to personal hooks deletes the project `.cursor/hooks.json` when no hooks remain, and leaves other project hooks untouched. `tokenprof uninstall` does the same, and personal init does not create an empty project hooks file. Init prints what it did with that file. A leftover repo `.tokenprof/runtime` is reported by `tokenprof doctor` and removed by personal init after confirmation or `--yes`.
+
 ## 2.1.3
 
 `tokenprof compare` warns that measured cost and tokens are parent-only when a session used a subagent, and points to `Cost with subagent estimate`. A later parent session is no longer folded into an earlier subagent window. Subagent hooks keep `subagent_model` and `agent_transcript_path`. If a child transcript ends on a tool call, the estimate still counts the recorded tool output, including MCP results. Measured child token counts are added to the combined cost when Cursor sends them.
