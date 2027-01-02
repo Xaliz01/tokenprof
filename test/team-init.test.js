@@ -168,8 +168,8 @@ describe('team init / uninstall', () => {
     const before = fs.readFileSync(path.join(dir, 'package.json'));
     const result = runCli(['uninstall'], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
-    const hooks = readHooksJson(dir);
-    assert.equal(hooks.hooks.postToolUse, undefined);
+    assert.equal(fs.existsSync(path.join(dir, '.cursor', 'hooks.json')), false);
+    assert.match(result.stdout, /Deleted .*hooks\.json/);
     assert.match(result.stdout, /pnpm remove -D tokenprof/);
     assert.deepEqual(fs.readFileSync(path.join(dir, 'package.json')), before);
   });

@@ -168,6 +168,22 @@ function makeTeamHooks() {
   return makeStableHooks(require('./team-hook').teamHookCommand());
 }
 
+function projectHooksAreVacant(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  for (const key of Object.keys(data)) {
+    if (key === 'version' || key === 'hooks') continue;
+    return false;
+  }
+  const hooks = data.hooks;
+  if (hooks == null) return true;
+  if (typeof hooks !== 'object' || Array.isArray(hooks)) return false;
+  for (const entries of Object.values(hooks)) {
+    if (entries == null) continue;
+    if (!Array.isArray(entries) || entries.length > 0) return false;
+  }
+  return true;
+}
+
 function hookModeFromData(data) {
   if (!data || !data.hooks) return null;
   for (const entries of Object.values(data.hooks)) {
@@ -218,30 +234,43 @@ function uninstallHooks(workspaceRoot, options = {}) {
   } catch (err) {
     throw err;
   }
-  if (!existing || !existing.hooks) {
-    return { file: hooksFile, removed: 0, missing: true, wrote: false };
+  if (!existing || typeof existing !== 'object') {
+    return { file: hooksFile, removed: 0, missing: true, wrote: false, deleted: false };
   }
 
   let removed = 0;
-  for (const event of Object.keys(existing.hooks)) {
-    const list = existing.hooks[event];
-    if (!Array.isArray(list)) continue;
-    const kept = list.filter((h) => {
-      if (isTokenprofHook(h)) {
-        removed += 1;
-        return false;
+  if (existing.hooks && typeof existing.hooks === 'object' && !Array.isArray(existing.hooks)) {
+    for (const event of Object.keys(existing.hooks)) {
+      const list = existing.hooks[event];
+      if (!Array.isArray(list)) continue;
+      const kept = list.filter((h) => {
+        if (isTokenprofHook(h)) {
+          removed += 1;
+          return false;
+        }
+        return true;
+      });
+      if (kept.length === 0) {
+        delete existing.hooks[event];
+      } else {
+        existing.hooks[event] = kept;
       }
-      return true;
-    });
-    if (kept.length === 0) {
-      delete existing.hooks[event];
-    } else {
-      existing.hooks[event] = kept;
     }
   }
 
+  const projectFile = hooksJsonPath(workspaceRoot);
+  const isProjectFile = path.resolve(hooksFile) === path.resolve(projectFile);
+  if (isProjectFile && projectHooksAreVacant(existing)) {
+    fs.unlinkSync(hooksFile);
+    return { file: hooksFile, removed, missing: false, wrote: false, deleted: true };
+  }
+
+  if (!existing.hooks) {
+    return { file: hooksFile, removed, missing: removed === 0, wrote: false, deleted: false };
+  }
+
   const written = writeHooksJson(workspaceRoot, existing, hooksFile);
-  return { file: written.file, removed, missing: false, wrote: written.wrote };
+  return { file: written.file, removed, missing: false, wrote: written.wrote, deleted: false };
 }
 
 module.exports = {
@@ -261,4 +290,5 @@ module.exports = {
   makeStableHooks,
   detectHookInstallMode,
   hookModeFromData,
+  projectHooksAreVacant,
 };

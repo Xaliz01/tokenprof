@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { resolveWorkspaceRoot } = require('../lib/workspace');
-const { detectHookInstallMode, readHooksJson, hooksJsonPath, userHooksJsonPath } = require('../lib/hooks');
+const { detectHookInstallMode, readHooksJson, hooksJsonPath, userHooksJsonPath, projectHooksAreVacant } = require('../lib/hooks');
+const { runtimeDir } = require('../lib/runtime');
 const { userHookPath, userRuntimeBinPath } = require('../lib/user-hook');
 const { teamHookCommand, legacyTeamHookPaths } = require('../lib/team-hook');
 const { readHookStatus, hookErrorsPath } = require('../lib/hook-log');
@@ -23,6 +24,7 @@ function doctorCommand(args) {
     `user hooks: ${describeHooks(userHooks)}`,
     `user wrapper: ${fs.existsSync(userHookPath()) ? userHookPath() : 'missing'}`,
     `user runtime: ${fs.existsSync(userRuntimeBinPath()) ? userRuntimeBinPath() : 'missing'}`,
+    `repo runtime: ${describeRepoRuntime(workspaceRoot)}`,
     `legacy team wrapper: ${legacyTeamHookPaths(workspaceRoot).filter((file) => fs.existsSync(file)).join(', ') || 'none'}`,
     `package manager: ${detectPackageManager(workspaceRoot)}`,
     `tokenprof dependency: ${hasTokenprofDependency(workspaceRoot) ? 'yes' : 'no'}`,
@@ -36,10 +38,17 @@ function doctorCommand(args) {
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
+function describeRepoRuntime(workspaceRoot) {
+  const dir = runtimeDir(workspaceRoot);
+  if (!fs.existsSync(dir)) return 'none';
+  return `${dir} (unused by personal hooks; remove with tokenprof init --mode personal --yes)`;
+}
+
 function describeHooks(file) {
   if (!fs.existsSync(file)) return `${file} (missing)`;
   try {
     const data = readHooksJson(null, file);
+    if (projectHooksAreVacant(data)) return `${file} (empty)`;
     const commands = [];
     for (const entries of Object.values((data && data.hooks) || {})) {
       if (!Array.isArray(entries)) continue;

@@ -81,7 +81,7 @@ npx tokenprof uninstall
 ```bash
 npx tokenprof init --mode team
 # then run the printed install command, for example:
-npm install --save-dev tokenprof@2.1.3
+npm install --save-dev tokenprof@2.1.4
 ```
 
 Team mode pins the current tokenprof version in `devDependencies` and writes one stable project hook command for every event. The command is a `node -e` script, so it stays CommonJS when the repo `"type"` is `"module"`, and it resolves `tokenprof` through the package layout, including a pnpm symlink. No hook script is committed, so a typed ESLint config does not need an ignore for tokenprof. If `node_modules/tokenprof` is missing, the hook exits 0 and records nothing, so a teammate who has not installed yet is not blocked.
@@ -96,7 +96,7 @@ tokenprof itself stays local and does not call the network. It detects npm, pnpm
 
 `.tokenprof/config.json` can set `"redact": true` and `pricing` overrides keyed by model id (`input`, `output`, `cacheRead`, `cacheWrite`, USD per 1M tokens).
 
-If Personal hooks are already installed, Team init asks before removing them, including user-level hooks outside the repo, so the same session is not recorded twice. Personal init in a repo that already has the team setup asks before removing the shared hooks and the `tokenprof` dependency.
+If Personal hooks are already installed, Team init asks before removing them, including user-level hooks outside the repo, so the same session is not recorded twice. Personal init in a repo that already has the team setup asks before removing the shared hooks and the `tokenprof` dependency. If that removal leaves no project hooks, tokenprof deletes `.cursor/hooks.json` and prints that it did so. Other project hooks stay in place. Personal init does not create a project hooks file.
 
 `tokenprof uninstall` removes Personal or Team hooks. Team uninstall removes `tokenprof` with the detected package manager after confirmation or `--yes`, so the lockfile is updated too. Without a TTY and without `--yes`, it prints the exact command. Session files are left in place.
 

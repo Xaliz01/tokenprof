@@ -11,6 +11,7 @@ const {
   hooksJsonPath,
   userHooksJsonPath,
   readHooksJson,
+  projectHooksAreVacant,
 } = require('../lib/hooks');
 const { installClaudeHooks } = require('../lib/claude-hooks');
 const { ensureGitignore, removeTeamGitignoreEntries } = require('../lib/gitignore');
@@ -131,6 +132,7 @@ async function confirmOrPrint(args, question, commands) {
 }
 
 async function initPersonal(args, workspaceRoot) {
+  let teamRemoved = false;
   if (teamSetupPresent(workspaceRoot)) {
     const manager = detectPackageManager(workspaceRoot);
     const remove = removeCommand(manager);
@@ -149,12 +151,14 @@ async function initPersonal(args, workspaceRoot) {
     const removedHooks = uninstallHooks(workspaceRoot);
     const removedFiles = removeLegacyTeamHooks(workspaceRoot);
     const gi = removeTeamGitignoreEntries(workspaceRoot);
+    const removedRuntime = removeStaleRepoRuntime(workspaceRoot);
     process.stdout.write(
       [
         'Removed shared team tokenprof setup:',
-        removedHooks.removed ? `  hooks: ${removedHooks.removed} from ${removedHooks.file}` : null,
+        projectHooksMessage(removedHooks),
         ...removedFiles.map((file) => `  wrapper: ${file}`),
         gi.removed.length ? `  gitignore: ${gi.removed.join(', ')}` : null,
+        removedRuntime ? `  runtime: removed ${removedRuntime}` : null,
         '',
       ]
         .filter((line) => line != null)
@@ -165,6 +169,7 @@ async function initPersonal(args, workspaceRoot) {
       if (removedDep) process.stdout.write(`Removed tokenprof with \`${remove}\`.\n`);
       else process.stdout.write(`Could not run \`${remove}\`. Run it yourself so the lockfile is updated.\n`);
     }
+    teamRemoved = true;
   }
 
   ensureTokenprofDir(workspaceRoot);
@@ -197,9 +202,14 @@ async function initPersonal(args, workspaceRoot) {
 
   // Legacy personal installs wrote machine-local hooks into the workspace file.
   // Move them off that file so Cursor does not treat them as project hooks.
-  if (detectProjectMode(workspaceRoot) === 'personal') {
-    uninstallHooks(workspaceRoot);
+  let projectHooks = describeExistingProjectHooks(workspaceRoot);
+  if (detectProjectMode(workspaceRoot) === 'personal' || vacantProjectHooks(workspaceRoot)) {
+    projectHooks = uninstallHooks(workspaceRoot);
   }
+
+  const staleRuntime = teamRemoved
+    ? { path: runtimeDir(workspaceRoot), removed: false, left: false }
+    : await cleanStaleRepoRuntime(args, workspaceRoot);
 
   let command;
   let runtime = null;
@@ -230,6 +240,10 @@ async function initPersonal(args, workspaceRoot) {
       runtime ? `  runtime: ${runtime}` : null,
       `  root:    ${workspaceRoot}`,
       `  events:  ${result.events.join(', ')}`,
+      projectHooksMessage(projectHooks),
+      staleRuntime.removed ? `  removed stale repo runtime: ${staleRuntime.path}` : null,
+      staleRuntime.left ? `  left stale repo runtime: ${staleRuntime.path}` : null,
+      staleRuntime.left ? '  Re-run with --yes to remove that unused .tokenprof/runtime copy.' : null,
       gitignoreMessage(gi),
       '',
       'Personal hooks live in the user hooks file, not in the repository.',
@@ -333,6 +347,52 @@ function runPackageManager(spec, workspaceRoot) {
     stdio: 'inherit',
   });
   return result.status === 0;
+}
+
+function vacantProjectHooks(workspaceRoot) {
+  const file = hooksJsonPath(workspaceRoot);
+  if (!fs.existsSync(file)) return false;
+  try {
+    return projectHooksAreVacant(readHooksJson(workspaceRoot));
+  } catch {
+    return false;
+  }
+}
+
+function describeExistingProjectHooks(workspaceRoot) {
+  const file = hooksJsonPath(workspaceRoot);
+  if (!fs.existsSync(file)) {
+    return { file, removed: 0, missing: true, wrote: false, deleted: false };
+  }
+  return { file, removed: 0, missing: false, wrote: false, deleted: false, kept: true };
+}
+
+function projectHooksMessage(result) {
+  if (!result) return '  project hooks: none';
+  if (result.deleted) return `  project hooks: deleted ${result.file}`;
+  if (result.missing) return '  project hooks: none (personal init does not create .cursor/hooks.json)';
+  if (result.removed) return `  project hooks: removed ${result.removed} tokenprof hook(s) from ${result.file}`;
+  return `  project hooks: left ${result.file} unchanged`;
+}
+
+function removeStaleRepoRuntime(workspaceRoot) {
+  const dir = runtimeDir(workspaceRoot);
+  if (!fs.existsSync(dir)) return null;
+  fs.rmSync(dir, { recursive: true, force: true });
+  return dir;
+}
+
+async function cleanStaleRepoRuntime(args, workspaceRoot) {
+  const dir = runtimeDir(workspaceRoot);
+  if (!fs.existsSync(dir)) return { path: dir, removed: false, left: false };
+  const ok = await confirmOrPrint(
+    args,
+    `Remove unused repo runtime at ${dir}? Personal hooks use the user runtime instead.`,
+    ['tokenprof init --mode personal --yes']
+  );
+  if (!ok) return { path: dir, removed: false, left: true };
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { path: dir, removed: true, left: false };
 }
 
 function gitignoreMessage(gi) {
