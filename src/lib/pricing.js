@@ -161,12 +161,18 @@ function lookupPricing(model) {
   if (!id) return { ...DEFAULT_PRICING };
   const keys = matchKeys(id);
 
+  let best = null;
+  let bestLen = -1;
   for (const entry of MODEL_PRICING) {
     const needles = matchKeys(entry.match);
-    if (needles.some((needle) => keys.some((key) => key.includes(needle)))) {
-      return { ...entry };
+    if (!needles.some((needle) => keys.some((key) => key.includes(needle)))) continue;
+    const len = Math.max(...needles.map((needle) => needle.length));
+    if (len > bestLen) {
+      best = entry;
+      bestLen = len;
     }
   }
+  if (best) return { ...best };
 
   return { ...DEFAULT_PRICING };
 }

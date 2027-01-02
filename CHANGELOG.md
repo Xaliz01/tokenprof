@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.6
+
+`tokenprof inspect`, the dashboard, `compare`, and reports now share one session-totals calculation. Cursor `stop`, `afterAgentResponse`, and `sessionEnd` payloads that repeat the same cumulative token snapshot are counted once, including when those hooks carry different `generation_id` values. A later snapshot that drops starts a new delta and is added. A subagent stop that only repeats the parent cumulative is not added again. Cost uses `model_id` when Cursor sends it, and `grok-4.7-high` is priced with the Grok 4.7 rates. The same tool call recorded twice is counted once. Cache-hit rate and waste caps use the corrected totals.
+
 ## 2.1.5
 
 In a Cursor window with more than one workspace root, hooks now record each event in the root that contains that event's paths. Later events without a path stay with that session. Events that arrive before any path is known are held in the user Cursor directory and written once the root is known, or to the first root with a low-confidence mark if the session ends first. `TOKENPROF_ROOT` overrides the choice. `tokenprof doctor` reports a session whose tool paths all sit under another project, and `tokenprof move-session` moves that session. Re-running personal init upgrades the hook script and says so. Team hooks use the same path match.

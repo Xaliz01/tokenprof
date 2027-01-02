@@ -345,7 +345,7 @@ function measuredChildCost(session, child) {
     }
     const metrics = event.metrics || event.token_metrics;
     if (!metrics) continue;
-    const cost = event.estimated_cost != null ? Number(event.estimated_cost) : estimateCost(metrics, event.model);
+    const cost = estimateCost(metrics, event.model_id || event.model);
     return {
       measured: true,
       estimated_cost: cost,

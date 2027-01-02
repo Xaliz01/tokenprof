@@ -104,7 +104,7 @@ function recordHookPayload(workspaceRoot, adapter, eventName, payload, confidenc
       event.source_conversation_id = originalSessionId;
     }
     if ((event.type === 'stop' || event.type === 'subagent_stop') && event.metrics) {
-      event.estimated_cost = estimateCost(event.metrics, event.model);
+      event.estimated_cost = estimateCost(event.metrics, event.model_id || event.model);
     }
     if (confidence === 'low') event.root_confidence = 'low';
     appendEvent(workspaceRoot, event);
