@@ -1,9 +1,17 @@
 'use strict';
 
-const { estimateCost, formatCost, cacheReadSharePercent, resolveBillableTokens } = require('./pricing');
+const { formatCost } = require('./pricing');
 const path = require('node:path');
 const { toRepoRelativePath, isPathInsideRoot } = require('./workspace');
-const { collapsePairedShellEvents } = require('./shell-events');
+const {
+  sessionTotals,
+  metricSourceEvents,
+  collapseSessionToolEvents,
+  eventMetrics,
+  hasTokenUsage,
+  isSubagentTokenEvent,
+  isLinkedSubagentEvent,
+} = require('./session-totals');
 const { attachSubagentCostEstimate, combinedCost } = require('./subagent-estimate');
 const {
   charsToTokens,
@@ -168,140 +176,8 @@ function sessionHadWrite(analysis) {
   return (analysis?.exploration?.first_write_index ?? -1) >= 0;
 }
 
-function eventMetrics(event) {
-  return (event && (event.metrics || event.token_metrics)) || null;
-}
-
-function isParentTokenEvent(event) {
-  return (
-    event.type === 'stop' ||
-    event.event === 'stop' ||
-    event.event === 'afterAgentResponse'
-  );
-}
-
-function isSubagentTokenEvent(event) {
-  return event.type === 'subagent_stop' || event.event === 'subagentStop';
-}
-
-function isLinkedSubagentEvent(event) {
-  return Boolean(
-    event.subagent_id ||
-      event.source_conversation_id ||
-      (event.parent_conversation_id &&
-        event.source_conversation_id &&
-        event.parent_conversation_id !== event.source_conversation_id)
-  );
-}
-
-function metricDedupeKey(event) {
-  const generationId = event.generation_id || null;
-  if (isSubagentTokenEvent(event) || isLinkedSubagentEvent(event)) {
-    const child = event.subagent_id || event.source_conversation_id || 'subagent';
-    return `subagent:${child}:${generationId || event.ts || ''}`;
-  }
-  return generationId;
-}
-
-function preferMetricEvent(current, next) {
-  if (!current) return next;
-  const currentUsage = hasTokenUsage(eventMetrics(current));
-  const nextUsage = hasTokenUsage(eventMetrics(next));
-  if (currentUsage && !nextUsage) return current;
-  if (nextUsage && !currentUsage) return next;
-  return next;
-}
-
-function sameTokenMetrics(a, b) {
-  if (!a || !b) return false;
-  return ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
-    .every((key) => Number(a[key] || 0) === Number(b[key] || 0));
-}
-
-function isParentAfterAgentResponse(event) {
-  return event.event === 'afterAgentResponse' && !isLinkedSubagentEvent(event);
-}
-
-/**
- * Aggregate token metrics from stop / afterAgentResponse events.
- * Subagent token payloads, when Cursor eventually sends them, are added
- * under a distinct key so they do not replace the parent turn.
- */
-function metricSourceEvents(session) {
-  const events = session.events || [];
-  const parentStops = events.filter(isParentTokenEvent);
-  const subagentStops = events.filter((event) => isSubagentTokenEvent(event) && eventMetrics(event));
-  const pool = parentStops.length ? [...parentStops, ...subagentStops] : events;
-  const byGeneration = new Map();
-  const anonymous = [];
-  const anonymousResponses = [];
-
-  for (const event of pool) {
-    const metrics = eventMetrics(event);
-    if (!metrics) continue;
-    const key = metricDedupeKey(event);
-    if (!key) {
-      // stop and afterAgentResponse can both arrive without generation_id.
-      // Hold the response aside so an identical stop is not counted twice.
-      if (isParentAfterAgentResponse(event)) anonymousResponses.push(event);
-      else anonymous.push(event);
-      continue;
-    }
-    // stop and afterAgentResponse report the same parent-turn totals. Keep one,
-    // preferring the payload that actually includes usage.
-    byGeneration.set(key, preferMetricEvent(byGeneration.get(key), event));
-  }
-
-  const unmatchedStops = anonymous.filter((event) => event.event !== 'afterAgentResponse');
-  for (const response of anonymousResponses) {
-    const metrics = eventMetrics(response);
-    const matchIndex = unmatchedStops.findIndex((event) => sameTokenMetrics(eventMetrics(event), metrics));
-    if (matchIndex >= 0) {
-      unmatchedStops.splice(matchIndex, 1);
-      continue;
-    }
-    anonymous.push(response);
-  }
-
-  return [...byGeneration.values(), ...anonymous];
-}
-
 function collectTokenMetrics(session) {
-  const totals = {
-    input_tokens: 0,
-    output_tokens: 0,
-    cache_read_input_tokens: 0,
-    cache_creation_input_tokens: 0,
-  };
-
-  let model = session.models && session.models[0] ? session.models[0] : null;
-
-  for (const event of session.events || []) {
-    if (event.model) model = event.model;
-  }
-
-  for (const event of metricSourceEvents(session)) {
-    if (event.model) model = event.model;
-    const m = event.metrics || event.token_metrics || null;
-    if (!m) continue;
-    totals.input_tokens += Number(m.input_tokens) || 0;
-    totals.output_tokens += Number(m.output_tokens) || 0;
-    totals.cache_read_input_tokens += Number(m.cache_read_input_tokens) || 0;
-    totals.cache_creation_input_tokens += Number(m.cache_creation_input_tokens) || 0;
-  }
-
-  const billed = resolveBillableTokens(totals);
-  const cost = estimateCost(totals, model);
-  const sources = metricSourceEvents(session);
-  return {
-    ...totals,
-    uncached_input_tokens: billed.uncached_input_tokens,
-    input_inclusive_of_cache: billed.input_inclusive_of_cache,
-    cache_read_share_pct: cacheReadSharePercent(totals),
-    estimated_cost: cost,
-    measured: sources.length > 0,
-    model,
-  };
+  return sessionTotals(session);
 }
 
 function analyzeSession(session, options = {}) {
@@ -395,7 +271,7 @@ function analyzeToolActivity(session, options = {}) {
   let idx = 0;
   const callGenerationIds = [];
   const compactAfterCall = [];
-  const events = collapsePairedShellEvents(session.events || []);
+  const events = collapseSessionToolEvents(session.events || []);
   for (const event of events) {
     if (event.type === 'compact' || event.event === 'preCompact') {
       compactAfterCall.push(idx);
@@ -768,12 +644,6 @@ function summarizeTurns(session, turns, callGenerationIds) {
   });
 }
 
-function hasTokenUsage(metrics) {
-  if (!metrics) return false;
-  return ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
-    .some((key) => Number(metrics[key]) > 0);
-}
-
 function isToolOrShellEvent(event) {
   const isTool =
     event.type === 'tool' ||
@@ -846,7 +716,7 @@ function summarizeSubagents(session) {
     }
   }
 
-  for (const event of collapsePairedShellEvents(session.events || [])) {
+  for (const event of collapseSessionToolEvents(session.events || [])) {
     if (event.type === 'subagent_start' || event.event === 'subagentStart') {
       starts.push(event);
       const key = subagentChildKey(event);
@@ -983,7 +853,7 @@ function attachActorWaste(session, subagents, options = {}) {
   const parentEvents = [];
   const eventsByChild = new Map();
 
-  for (const event of collapsePairedShellEvents(session.events || [])) {
+  for (const event of collapseSessionToolEvents(session.events || [])) {
     if (!isToolOrShellEvent(event)) continue;
     const key = eventChildKey(event, conversationToChild);
     if (!key) {

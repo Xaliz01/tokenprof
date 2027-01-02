@@ -153,6 +153,8 @@ function pickTimestamp(payload, fallback) {
 
 function pickModel(payload) {
   return (
+    payload.model_id ||
+    payload.modelId ||
     payload.model ||
     payload.model_name ||
     payload.modelName ||
@@ -160,6 +162,12 @@ function pickModel(payload) {
     payload.composerMode ||
     null
   );
+}
+
+function withModelId(event, payload) {
+  const modelId = payload && (payload.model_id || payload.modelId);
+  if (modelId) event.model_id = String(modelId);
+  return event;
 }
 
 function toolNameFrom(payload) {
@@ -256,7 +264,7 @@ function normalizeToolUse(payload, meta) {
   const childFromTask = childIdFromTaskPayload(payload, tool);
   if (childFromTask) event.child_conversation_id = childFromTask;
 
-  return withSubagent(withGeneration(event, meta), payload);
+  return withModelId(withSubagent(withGeneration(event, meta), payload), payload);
 }
 
 function childIdFromTaskPayload(payload, tool) {
@@ -379,7 +387,7 @@ function normalizeShell(payload, meta) {
     payload.result?.exitCode ??
     null;
 
-  return withSubagent(
+  return withModelId(withSubagent(
     withGeneration(
       {
         adapter: meta.adapter,
@@ -399,13 +407,13 @@ function normalizeShell(payload, meta) {
       meta
     ),
     payload
-  );
+  ), payload);
 }
 
 function normalizeCompact(payload, meta) {
   const contextTokens = pickNum(payload, ['context_tokens', 'contextTokens']);
   const windowSize = pickNum(payload, ['context_window_size', 'contextWindowSize']);
-  return withGeneration(
+  return withModelId(withGeneration(
     {
       adapter: meta.adapter,
       event: 'preCompact',
@@ -419,14 +427,14 @@ function normalizeCompact(payload, meta) {
       is_first_compaction: payload.is_first_compaction ?? payload.isFirstCompaction ?? null,
     },
     meta
-  );
+  ), payload);
 }
 
 function normalizeStop(payload, meta, eventName = 'stop') {
   const metrics = extractTokenMetrics(payload);
   const models = collectModels(payload, meta.model);
 
-  return withSubagent(
+  return withModelId(withSubagent(
     withGeneration(
       {
         adapter: meta.adapter,
@@ -442,7 +450,7 @@ function normalizeStop(payload, meta, eventName = 'stop') {
       meta
     ),
     payload
-  );
+  ), payload);
 }
 
 function normalizeSubagent(payload, meta, eventName) {
@@ -467,7 +475,7 @@ function normalizeSubagent(payload, meta, eventName) {
   };
   if (payload.description) event.description = String(payload.description);
   if (metrics) event.metrics = metrics;
-  return withSubagent(withGeneration(event, meta), payload);
+  return withModelId(withSubagent(withGeneration(event, meta), payload), payload);
 }
 
 const TOKEN_FIELD_GROUPS = {
