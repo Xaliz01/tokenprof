@@ -17,6 +17,7 @@ const { auditCommand } = require('./commands/audit');
 const { updateCommand } = require('./commands/update');
 const { doctorCommand } = require('./commands/doctor');
 const { moveSessionCommand } = require('./commands/move-session');
+const { usageCommand } = require('./commands/usage');
 const { closePrompt } = require('./lib/prompt');
 const { resolveWorkspaceRoot } = require('./lib/workspace');
 const { applyWorkspaceConfig } = require('./lib/config');
@@ -45,15 +46,16 @@ Usage:
   tokenprof doctor [--root <path>] [--fix] [--yes]
   tokenprof move-session <session_id> --to <dir> [--root <path>]
   tokenprof ingest [--adapter claude-code|codex]
-  tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]
-  tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]
-  tokenprof compare <sessionA> <sessionB> [--require-success] [--task <id>] [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof report [--last N] [--exclude-model <pattern>] [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof inspect [session-id] [--exclude-model <pattern>] [--redact] [--md] [--json] [-o|--out [path]]
+  tokenprof usage import <file.csv> [--exclude-model <pattern>]
+  tokenprof compare <sessionA> <sessionB> [--exclude-model <pattern>] [--require-success] [--task <id>] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof mark <session-id> --task <id> --pass|--fail
   tokenprof check <session-id> --task <id> --check "<command>"
   tokenprof bench <init|record|report> [session-id] [--task <id>] [--json]
   tokenprof advise [--last N] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof audit [dir] [--sessions <path>] [--copy] [--redact] [--json] [-o|--out [path]]
-  tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>]
+  tokenprof ui [--port <port>] [--no-open] [--redact] [--file <path>] [--root <path>] [--exclude-model <pattern>]
   tokenprof hook <event> [--root <dir>] [--adapter <id>]   (invoked by agent hooks; reads JSON on stdin)
 
 Options:
@@ -85,6 +87,8 @@ Options:
   --no-open        Do not auto-open a browser for tokenprof ui
   --file <path>    UI: read sessions from this JSONL file instead of
                    .tokenprof/sessions.jsonl
+  --exclude-model <pattern>
+                   Drop usage-export rows whose model matches a substring or * pattern
   -h, --help       Show help
   -v, --version    Show version
 `;
@@ -127,6 +131,8 @@ async function runInner(argv) {
       return hookCommand(rest);
     case 'report':
       return runUserCommand('report', parseArgs(rest), reportCommand);
+    case 'usage':
+      return runUserCommand('usage', parseArgs(rest), usageCommand);
     case 'inspect':
       return runUserCommand('inspect', parseArgs(rest, { positional: ['sessionId'] }), inspectCommand);
     case 'compare':
@@ -243,6 +249,7 @@ function parseArgs(argv, options = {}) {
     sessions: null,
     mode: null,
     yes: false,
+    excludeModels: [],
   };
 
   let i = 0;
@@ -314,7 +321,8 @@ function needsValue(key) {
     key === 'check' ||
     key === 'sessions' ||
     key === 'mode' ||
-    key === 'to'
+    key === 'to' ||
+    key === 'exclude-model'
   );
 }
 
@@ -373,6 +381,9 @@ function assignFlag(result, key, value) {
       break;
     case 'root':
       result.root = String(value);
+      break;
+    case 'exclude-model':
+      result.excludeModels.push(String(value));
       break;
     case 'port':
       result.port = Number(value);

@@ -25,13 +25,13 @@ function sameTokenMetrics(a, b) {
 }
 
 function isLinkedSubagentEvent(event) {
-  return Boolean(
-    event.subagent_id ||
-      event.source_conversation_id ||
-      (event.parent_conversation_id &&
-        event.source_conversation_id &&
-        event.parent_conversation_id !== event.source_conversation_id)
-  );
+  if (!event) return false;
+  if (event.subagent_id || event.source_conversation_id) return true;
+  const parent = event.parent_conversation_id || event.parent_agent_id;
+  const sessionId = event.session_id || event.conversation_id;
+  // Before fold, a child tool event keeps the child conversation as session_id
+  // and names the parent only in parent_conversation_id.
+  return Boolean(parent && sessionId && String(parent) !== String(sessionId));
 }
 
 function isParentTokenEvent(event) {
@@ -302,8 +302,58 @@ function toolFingerprint(event) {
  * One tool call can be recorded twice: the same tool_use_id, or an identical
  * parent/child copy. Shell pairs are collapsed first.
  */
+function isPreToolUse(event) {
+  return Boolean(event && (event.event === 'preToolUse' || event.type === 'pre_tool'));
+}
+
+function isPostToolUse(event) {
+  return Boolean(event && (event.event === 'postToolUse' || event.type === 'tool') && !isPreToolUse(event));
+}
+
+function sameToolCall(pre, post) {
+  if (pre.tool_use_id && post.tool_use_id) return String(pre.tool_use_id) === String(post.tool_use_id);
+  const preTool = String(pre.tool || pre.tool_name || '');
+  const postTool = String(post.tool || post.tool_name || '');
+  if (preTool && postTool && preTool !== postTool) return false;
+  const prePath = String(pre.path || pre.command || '');
+  const postPath = String(post.path || post.command || '');
+  if (prePath && postPath && prePath !== postPath) return false;
+  const preConv = String(pre.source_conversation_id || pre.session_id || '');
+  const postConv = String(post.source_conversation_id || post.session_id || '');
+  if (preConv && postConv && preConv !== postConv) return false;
+  const preTs = Date.parse(pre.ts || pre.timestamp || '');
+  const postTs = Date.parse(post.ts || post.timestamp || '');
+  if (!Number.isNaN(preTs) && !Number.isNaN(postTs) && Math.abs(postTs - preTs) > 120000) return false;
+  return true;
+}
+
+/**
+ * Cursor can record the same call as preToolUse and postToolUse.
+ * Keep the post event, which carries the result size.
+ */
+function collapsePrePostToolEvents(events) {
+  const list = Array.isArray(events) ? events : [];
+  const usedPost = new Set();
+  const drop = new Set();
+  for (let i = 0; i < list.length; i += 1) {
+    if (!isPreToolUse(list[i])) continue;
+    let match = -1;
+    for (let j = 0; j < list.length; j += 1) {
+      if (usedPost.has(j) || !isPostToolUse(list[j])) continue;
+      if (!sameToolCall(list[i], list[j])) continue;
+      match = j;
+      break;
+    }
+    if (match >= 0) {
+      usedPost.add(match);
+      drop.add(i);
+    }
+  }
+  return list.filter((_, index) => !drop.has(index));
+}
+
 function collapseSessionToolEvents(events) {
-  const paired = collapsePairedShellEvents(events || []);
+  const paired = collapsePrePostToolEvents(collapsePairedShellEvents(events || []));
   const seenIds = new Set();
   const seenPrints = new Set();
   const out = [];
@@ -311,7 +361,9 @@ function collapseSessionToolEvents(events) {
     const isTool =
       event.type === 'tool' ||
       event.type === 'shell' ||
+      event.type === 'pre_tool' ||
       event.event === 'postToolUse' ||
+      event.event === 'preToolUse' ||
       event.event === 'afterShellExecution';
     if (!isTool) {
       out.push(event);
@@ -335,6 +387,7 @@ module.exports = {
   sessionTotals,
   metricSourceEvents,
   collapseSessionToolEvents,
+  isLinkedSubagentEvent,
   pricingModel,
   eventMetrics,
   hasTokenUsage,

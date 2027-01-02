@@ -48,8 +48,8 @@ async function compareCommand(args) {
     }
   }
 
-  let analysisA = analyzeSession(sessionA, { workspaceRoot });
-  let analysisB = analyzeSession(sessionB, { workspaceRoot });
+  let analysisA = analyzeSession(sessionA, { workspaceRoot, excludeModels: args.excludeModels || [] });
+  let analysisB = analyzeSession(sessionB, { workspaceRoot, excludeModels: args.excludeModels || [] });
 
   if (args.redact) {
     const repoName = path.basename(workspaceRoot);

@@ -92,7 +92,7 @@ function buildUiData(options = {}) {
   const forceRedact = Boolean(options.redact);
   const wantRedact = forceRedact || Boolean(options.requestRedact);
 
-  let analyses = sessions.map((s) => analyzeSession(s, { workspaceRoot }));
+  let analyses = sessions.map((s) => analyzeSession(s, { workspaceRoot, excludeModels: options.excludeModels || [] }));
   let summaries = analyses.map((a) => {
     const summary = summarizeForReport(a);
     return {

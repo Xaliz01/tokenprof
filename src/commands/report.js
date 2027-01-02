@@ -13,7 +13,7 @@ async function reportCommand(args) {
   const events = readEvents(workspaceRoot);
   const sessions = recentSessions(groupLinkedSessions(events, workspaceRoot), args.last ?? 10);
   let summaries = sessions.map((s) =>
-    summarizeForReport(analyzeSession(s, { workspaceRoot }))
+    summarizeForReport(analyzeSession(s, { workspaceRoot, excludeModels: args.excludeModels || [] }))
   );
 
   if (args.redact) {
@@ -21,7 +21,7 @@ async function reportCommand(args) {
     const redactor = createRedactor({ repoName });
     // Seed path/grep/shell maps from analyses so redaction is consistent
     for (const s of sessions) {
-      const a = analyzeSession(s, { workspaceRoot });
+      const a = analyzeSession(s, { workspaceRoot, excludeModels: args.excludeModels || [] });
       for (const f of a.hottest_files) redactor.redactPath(f.path);
       for (const sh of a.verbose_shell) redactor.redactShell(sh.command);
       for (const e of s.events) {

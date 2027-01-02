@@ -8,7 +8,7 @@ const { estimateCost, formatCost, roundMoney } = require('./pricing');
 const { collapsePairedShellEvents } = require('./shell-events');
 
 const ESTIMATE_NOTE =
-  'Estimate only: Cursor does not report subagent token counts. Tokens are inferred from the child transcript and recorded tool output (about 4 characters per token), with each turn replaying the growing context. The first turn is priced as uncached input; later turns price the previous prompt as cache read and only the new tokens as uncached. System prompt and tool schemas are unknown. This is not billed cost. Compare A and B with this same estimator.';
+  'Lower bound only: Cursor does not report subagent token counts. This estimate misses the system prompt, tool schemas, and context replayed on later turns, so real usage is higher. Tokens are inferred from the child transcript and recorded tool output (about 4 characters per token). After the first turn, the previous prompt is priced as cache read. This is not billed cost. Import a Cursor usage export to replace the estimate when those rows are available.';
 
 function cursorProjectRoots() {
   if (process.env.TOKENPROF_CURSOR_PROJECTS != null) {
@@ -436,7 +436,7 @@ function estimateChild(session, child, transcriptPath, model) {
     cache_read_input_tokens: tokens.cache_read_input_tokens || 0,
     turns: tokens.turns,
     estimated_cost: cost,
-    estimated_cost_fmt: available ? `est. ${formatCost(cost)}` : 'unavailable',
+    estimated_cost_fmt: available ? `lower bound est. ${formatCost(cost)}` : 'unavailable',
     transcript_found: Boolean(transcriptPath),
   };
 }
@@ -514,7 +514,7 @@ function attachSubagentCostEstimate(session, subagents, options = {}) {
     output_tokens: output,
     cache_read_input_tokens: cacheRead,
     estimated_cost: roundMoney(cost),
-    estimated_cost_fmt: available ? `est. ${formatCost(cost)}` : unavailable ? 'unavailable' : '—',
+    estimated_cost_fmt: available ? `lower bound est. ${formatCost(cost)}` : unavailable ? 'unavailable' : '—',
     children_estimated: estimatedCount,
     children_measured: measuredCount,
     children_unavailable: unavailable,

@@ -1089,11 +1089,11 @@
 
   function formatSpendCost(cost, estimated) {
     if (cost == null) return 'unmeasured';
-    return (estimated ? 'est. ' : '') + formatCost(cost);
+    return (estimated ? 'lower bound est. ' : '') + formatCost(cost);
   }
 
   function formatSpendTokens(tokens, estimated) {
-    return (estimated ? 'est. ' : '') + formatCompactTokens(tokens);
+    return (estimated ? 'lower bound est. ' : '') + formatCompactTokens(tokens);
   }
 
   /** Compact impact: about 1.93M tokens · about $1.5524 (exact count in title). */
@@ -1497,14 +1497,19 @@
       '<span style="width:' + afterPct + '%;background:var(--bar-execute)"></span>' +
       '</div>' +
       '<div class="legend">' +
-      '<span><i style="background:var(--bar-explore)"></i>Before first write ' +
+      '<span><i style="background:var(--bar-explore)"></i>Before first write, session tree ' +
       escapeHtml(String(before)) + ' reads/searches (' + escapeHtml(formatPct(exploration.before_pct)) + ')</span>' +
       '<span><i style="background:var(--bar-execute)"></i>After first write ' +
       escapeHtml(String(after)) + '</span>' +
       '</div></div></div>';
   }
 
-  function renderToolBreakdown(tools) {
+  var detailToolsParent = null;
+  var detailToolsSub = null;
+
+  function renderToolBreakdown(tools, parentTools, subTools) {
+    detailToolsParent = parentTools || {};
+    detailToolsSub = subTools || {};
     var order = ['Grep', 'Read', 'Write', 'Shell', 'Edit'];
     var colors = {
       Grep: 'var(--bar-grep)',
@@ -1524,12 +1529,15 @@
     var rows = keys.map(function (k) {
       var n = Number(tools[k]) || 0;
       var pct = total ? (n / total) * 100 : 0;
+      var parentN = detailToolsParent && detailToolsParent[k] ? Number(detailToolsParent[k]) || 0 : 0;
+      var subN = detailToolsSub && detailToolsSub[k] ? Number(detailToolsSub[k]) || 0 : 0;
       return '<div class="bar-row"><div>' + escapeHtml(k) + '</div>' +
         '<div class="bar-track"><div class="bar-fill" style="width:' + pct +
         '%;background:' + (colors[k] || 'var(--accent)') + '"></div></div>' +
-        '<div class="bar-count">' + escapeHtml(String(n)) + ' · ' + escapeHtml(pct.toFixed(0)) + '%</div></div>';
+        '<div class="bar-count">' + escapeHtml(String(n)) + ' · ' + escapeHtml(String(parentN)) + ' parent · ' +
+        escapeHtml(String(subN)) + ' subagent</div></div>';
     }).join('');
-    return '<div class="panel"><div class="panel-header">Tool calls</div><div class="panel-body">' +
+    return '<div class="panel"><div class="panel-header">Tool calls (recorded hook calls)</div><div class="panel-body">' +
       (rows || '<div class="status-line">No tool calls</div>') +
       '</div></div>';
   }
@@ -1704,7 +1712,7 @@
     }
     html += '</tbody></table></div>';
     if (spend.hasSub && detail.subagents && detail.subagents.cost_estimate && detail.subagents.cost_estimate.available) {
-      html += '<p class="spend-note">Subagent cost estimate ' +
+      html += '<p class="spend-note">Subagent cost estimate (lower bound) ' +
         escapeHtml(detail.subagents.cost_estimate.estimated_cost_fmt || formatSpendCost(spend.subCost, true)) +
         (detail.cost_with_subagent_estimate_fmt
           ? ' · cost with estimate ' + escapeHtml(detail.cost_with_subagent_estimate_fmt)
@@ -1722,6 +1730,21 @@
     return html;
   }
 
+  function renderRealUsage(detail) {
+    var usage = detail && detail.real_usage;
+    if (!usage || !usage.available) return '';
+    var rows = (usage.models || []).map(function (model) {
+      var cost = model.estimated_cost_fmt ? model.estimated_cost_fmt : 'tokens only';
+      return '<tr><td>' + escapeHtml(model.model) + '</td><td class="num mono">' +
+        escapeHtml(String(model.total_tokens || 0)) + '</td><td class="num mono">' +
+        escapeHtml(cost) + '</td></tr>';
+    }).join('');
+    return '<div class="panel"><div class="panel-header">Real usage (Cursor export)</div><div class="panel-body">' +
+      '<p class="spend-note">Matched usage-export rows replace the subagent lower-bound estimate. Cost is shown only for models in the pricing table.</p>' +
+      '<table class="data"><thead><tr><th>Model</th><th class="num">Tokens</th><th class="num">Cost</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div></div>';
+  }
+
   function renderSessionDetail(detail, summary) {
     if (!detail) {
       el.sessionDetail.innerHTML = '<div class="panel"><div class="panel-body status-line">Select a session</div></div>';
@@ -1735,13 +1758,14 @@
       escapeHtml(formatWhen(detail.started_at)) + ' → ' + escapeHtml(formatWhen(detail.ended_at)) +
       ' · ' + escapeHtml(detail.duration || '—') +
       ' · ' + escapeHtml((detail.models || []).join(', ') || '—') +
-      ' · ' + escapeHtml(String(detail.total_tool_calls || 0)) + ' tool calls' +
+      ' · ' + escapeHtml(detail.tool_call_label || (String(detail.total_tool_calls || 0) + ' tool calls')) +
       (detail.compactions ? ' · ' + escapeHtml(String(detail.compactions)) + ' compaction' + (detail.compactions === 1 ? '' : 's') : '') +
       (detail.subagents && (detail.subagents.started || detail.subagents.stopped)
         ? ' · ' + escapeHtml(String(detail.subagents.started || 0)) + ' subagent' + ((detail.subagents.started || 0) === 1 ? '' : 's')
         : '') +
       '</div>' +
       renderSpendSummary(detail) +
+      renderRealUsage(detail) +
       '<div class="session-sub">' + escapeHtml(outcomeText(summary && summary.outcome)) + '</div>' +
       renderSessionToolbar(detail, summary) +
       '</div></div>';
@@ -1752,7 +1776,7 @@
       renderWaste(detail.waste_signals || []) +
       renderTurns(detail) +
       renderExploration(detail.exploration || {}) +
-      renderToolBreakdown(detail.tools || {}) +
+      renderToolBreakdown(detail.tools || {}, detail.tools_parent || {}, detail.tools_subagent || {}) +
       renderHotFiles(detail.hottest_files || []) +
       renderVerboseShell(detail.verbose_shell || []);
   }
@@ -2038,7 +2062,7 @@
 
   function formatSide(v, fmt) {
     if (fmt === 'cost') return escapeHtml(formatCost(v));
-    if (fmt === 'estimate') return escapeHtml('est. ' + formatCost(v));
+    if (fmt === 'estimate') return escapeHtml('lower bound est. ' + formatCost(v));
     if (fmt === 'pct') return escapeHtml(formatPct(v));
     if (fmt === 'tokens') {
       return '<span ' + tokenTip(v) + '>' + escapeHtml(formatCompactTokens(v)) + '</span>';
@@ -2091,7 +2115,7 @@
 
   function estimateLabel(detail) {
     var estimate = detail.subagents && detail.subagents.cost_estimate;
-    if (estimate && estimate.available) return estimate.estimated_cost_fmt || ('est. ' + formatCost(estimate.estimated_cost));
+    if (estimate && estimate.available) return estimate.estimated_cost_fmt || ('lower bound est. ' + formatCost(estimate.estimated_cost));
     if (estimate && estimate.children_unavailable) return 'unavailable';
     return '—';
   }
@@ -2102,7 +2126,7 @@
     var estimate = detail.subagents && detail.subagents.cost_estimate;
     var parent = Number(detail.estimated_cost) || 0;
     if (estimate && estimate.available) {
-      return 'est. ' + formatCost(parent + (Number(estimate.estimated_cost) || 0));
+      return 'lower bound est. ' + formatCost(parent + (Number(estimate.estimated_cost) || 0));
     }
     return formatCost(parent);
   }
@@ -2111,8 +2135,8 @@
     if (!usedSubagentEstimate(detail)) return '';
     var estimate = detail.subagents && detail.subagents.cost_estimate;
     if (estimate && estimate.available) {
-      return '<div class="stat"><div class="stat-label">Subagent cost estimate</div><div class="stat-value">' +
-        escapeHtml(estimate.estimated_cost_fmt || ('est. ' + formatCost(estimate.estimated_cost))) +
+      return '<div class="stat"><div class="stat-label">Subagent cost estimate (lower bound)</div><div class="stat-value">' +
+        escapeHtml(estimate.estimated_cost_fmt || ('lower bound est. ' + formatCost(estimate.estimated_cost))) +
         '</div></div>';
     }
     if (estimate && (estimate.children_unavailable || 0) > 0) {

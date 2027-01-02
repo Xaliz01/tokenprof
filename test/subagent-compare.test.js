@@ -91,7 +91,7 @@ describe('subagent session linking for compare', () => {
     const inspect = runCli(['inspect', 'child-a'], { cwd: dir });
     assert.equal(inspect.status, 0, inspect.stderr);
     assert.match(inspect.stdout, /Session: parent-a/);
-    assert.match(inspect.stdout, /1 parent · 1 subagent/);
+    assert.match(inspect.stdout, /1 parent, 1 subagent/);
     assert.match(inspect.stdout, /explore/);
   });
 
