@@ -13,6 +13,7 @@ const {
   isLinkedSubagentEvent,
 } = require('./session-totals');
 const { attachSubagentCostEstimate, combinedCost } = require('./subagent-estimate');
+const { matchSessionUsage } = require('./usage');
 const {
   charsToTokens,
   resolveLocalFileChars,
@@ -197,11 +198,17 @@ function analyzeSession(session, options = {}) {
   const subagents = summarizeSubagents(session);
   attachActorWaste(session, subagents, { workspaceRoot });
   attachSubagentCostEstimate(session, subagents, { workspaceRoot, model: metrics.model });
-  const withEstimate = combinedCost({
-    measured: Boolean(metrics.measured),
-    estimated_cost: metrics.estimated_cost,
-    subagents,
-  });
+  const realUsage = matchSessionUsage(workspaceRoot, session, { excludeModels: options.excludeModels || [] });
+  if (realUsage && realUsage.available && subagents.cost_estimate) {
+    subagents.cost_estimate.replaced_by_usage = true;
+  }
+  const withEstimate = realUsage && realUsage.available
+    ? null
+    : combinedCost({
+        measured: Boolean(metrics.measured),
+        estimated_cost: metrics.estimated_cost,
+        subagents,
+      });
 
   return {
     session_id: session.session_id,
@@ -215,15 +222,22 @@ function analyzeSession(session, options = {}) {
     measured: Boolean(metrics.measured),
     estimated_cost: metrics.estimated_cost,
     estimated_cost_fmt: metrics.measured ? formatCost(metrics.estimated_cost) : 'unmeasured',
+    real_usage: realUsage,
     cost_with_subagent_estimate: withEstimate,
     cost_with_subagent_estimate_fmt:
-      withEstimate == null
-        ? 'unmeasured'
-        : subagents.cost_estimate && subagents.cost_estimate.available
-          ? `est. ${formatCost(withEstimate)}`
-          : formatCost(withEstimate),
+      realUsage && realUsage.available
+        ? 'replaced by Cursor usage export'
+        : withEstimate == null
+          ? 'unmeasured'
+          : subagents.cost_estimate && subagents.cost_estimate.available
+            ? `lower bound est. ${formatCost(withEstimate)}`
+            : formatCost(withEstimate),
     subagents,
     total_tool_calls: activity.total_tool_calls,
+    tool_call_label: toolCallLabel(activity),
+    tools_parent: activity.tools_parent,
+    tools_subagent: activity.tools_subagent,
+    exploration_parent: activity.exploration_parent,
     total_llm_turns: activity.total_llm_turns,
     measured_turn_count: measuredTurnCount,
     prompt_turns: promptStats.turns,
@@ -257,6 +271,8 @@ function analyzeSession(session, options = {}) {
 function analyzeToolActivity(session, options = {}) {
   const workspaceRoot = options.workspaceRoot || session.workspace_root || null;
   const tools = {};
+  const toolsParent = {};
+  const toolsSubagent = {};
   const reads = new Map(); // key: path|offset|limit
   const writes = new Map();
   const greps = [];
@@ -280,6 +296,7 @@ function analyzeToolActivity(session, options = {}) {
     const isTool =
       event.type === 'tool' ||
       event.event === 'postToolUse' ||
+      event.event === 'preToolUse' ||
       (event.tool && event.event !== 'stop');
     const isShell =
       event.type === 'shell' ||
@@ -301,6 +318,8 @@ function analyzeToolActivity(session, options = {}) {
     const name = event.tool || event.tool_name || (isShell ? 'Shell' : 'Unknown');
     const category = isShell ? 'Shell' : toolCategory(name);
     tools[category] = (tools[category] || 0) + 1;
+    if (isLinkedSubagentEvent(event)) toolsSubagent[category] = (toolsSubagent[category] || 0) + 1;
+    else toolsParent[category] = (toolsParent[category] || 0) + 1;
 
     if (isExecutionTool(category) && firstWriteIndex < 0) {
       firstWriteIndex = idx;
@@ -532,6 +551,7 @@ function analyzeToolActivity(session, options = {}) {
   const explorationTotal = explorationBefore + explorationAfter;
   const explorationBeforePct =
     explorationTotal > 0 ? Math.round((explorationBefore / explorationTotal) * 1000) / 10 : 0;
+  const parentExploration = parentOnlyExploration(events);
 
   const waste = detectWasteSignals({
     hottestFiles,
@@ -556,12 +576,16 @@ function analyzeToolActivity(session, options = {}) {
     turns,
     callGenerationIds,
     tools,
+    tools_parent: toolsParent,
+    tools_subagent: toolsSubagent,
     exploration: {
       before_first_write: explorationBefore,
       after_first_write: explorationAfter,
       before_pct: explorationBeforePct,
       first_write_index: firstWriteIndex,
+      scope: 'session tree',
     },
+    exploration_parent: parentExploration,
     hottest_files: hottestFiles,
     verbose_shell: verboseShell,
     write_repeats: [...writes.entries()]
@@ -644,10 +668,46 @@ function summarizeTurns(session, turns, callGenerationIds) {
   });
 }
 
+function parentOnlyExploration(events) {
+  let firstWrite = false;
+  let before = 0;
+  let after = 0;
+  for (const event of events || []) {
+    if (isLinkedSubagentEvent(event)) continue;
+    const isShell = event.type === 'shell' || event.event === 'afterShellExecution';
+    const isTool =
+      event.type === 'tool' ||
+      event.event === 'postToolUse' ||
+      event.event === 'preToolUse' ||
+      (event.tool && event.event !== 'stop');
+    if (!isTool && !isShell) continue;
+    const category = isShell ? 'Shell' : toolCategory(event.tool || event.tool_name || 'Unknown');
+    if (isExecutionTool(category)) firstWrite = true;
+    if (!isExplorationTool(category)) continue;
+    if (!firstWrite) before += 1;
+    else after += 1;
+  }
+  const total = before + after;
+  return {
+    before_first_write: before,
+    after_first_write: after,
+    before_pct: total > 0 ? Math.round((before / total) * 1000) / 10 : 0,
+    scope: 'parent',
+  };
+}
+
+function toolCallLabel(activity) {
+  const total = activity.total_tool_calls || 0;
+  const parent = Object.values(activity.tools_parent || {}).reduce((sum, n) => sum + n, 0);
+  const sub = Object.values(activity.tools_subagent || {}).reduce((sum, n) => sum + n, 0);
+  return `${total} recorded hook calls (${parent} parent, ${sub} subagent)`;
+}
+
 function isToolOrShellEvent(event) {
   const isTool =
     event.type === 'tool' ||
     event.event === 'postToolUse' ||
+    event.event === 'preToolUse' ||
     (event.tool && event.event !== 'stop' && event.type !== 'subagent_start' && event.type !== 'subagent_stop');
   const isShell = event.type === 'shell' || event.event === 'afterShellExecution';
   return Boolean(isTool || isShell);
@@ -988,7 +1048,11 @@ function summarizeForReport(analysis) {
     cache_read_share_pct: analysis.metrics.cache_read_share_pct,
     output_tokens: analysis.metrics.output_tokens,
     total_tool_calls: analysis.total_tool_calls,
+    tool_call_label: analysis.tool_call_label,
     tools: analysis.tools,
+    tools_parent: analysis.tools_parent,
+    tools_subagent: analysis.tools_subagent,
+    real_usage: analysis.real_usage || null,
     waste_signals: analysis.waste_signals.map((s) => s.message),
     subagents: analysis.subagents || {
       started: 0,
@@ -1092,6 +1156,10 @@ function compareSessions(a, b) {
     subagents_b: b.subagents || null,
     subagent_cost_estimate_a: (a.subagents && a.subagents.cost_estimate) || null,
     subagent_cost_estimate_b: (b.subagents && b.subagents.cost_estimate) || null,
+    real_usage_a: a.real_usage && a.real_usage.available ? a.real_usage : null,
+    real_usage_b: b.real_usage && b.real_usage.available ? b.real_usage : null,
+    tool_call_label_a: a.tool_call_label || null,
+    tool_call_label_b: b.tool_call_label || null,
     estimate_note: labeledEstimate
       ? (a.subagents && a.subagents.cost_estimate && a.subagents.cost_estimate.note) ||
         (b.subagents && b.subagents.cost_estimate && b.subagents.cost_estimate.note) ||
@@ -1139,14 +1207,14 @@ function formatCompareField(field, analysis, value) {
     if (field.key === 'cost_with_subagent_estimate') {
       if (!analysis.measured) return 'unmeasured';
       const estimate = analysis.subagents && analysis.subagents.cost_estimate;
-      if (estimate && estimate.available) return `est. ${formatCost(value)}`;
+      if (estimate && estimate.available) return `lower bound est. ${formatCost(value)}`;
       return formatCost(value);
     }
     const estimate = analysis.subagents && analysis.subagents.cost_estimate;
     if (!estimate || !estimate.available) {
       return estimate && (estimate.children_unavailable || 0) > 0 ? 'unavailable' : '—';
     }
-    if (field.fmt) return `est. ${field.fmt(value)}`;
+    if (field.fmt) return `lower bound est. ${field.fmt(value)}`;
     return value;
   }
   return field.fmt ? field.fmt(value) : value;

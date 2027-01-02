@@ -81,7 +81,7 @@ npx tokenprof uninstall
 ```bash
 npx tokenprof init --mode team
 # then run the printed install command, for example:
-npm install --save-dev tokenprof@2.1.6
+npm install --save-dev tokenprof@2.2.0
 ```
 
 Team mode pins the current tokenprof version in `devDependencies` and writes one stable project hook command for every event. The command is a `node -e` script, so it stays CommonJS when the repo `"type"` is `"module"`, and it resolves `tokenprof` through the package layout, including a pnpm symlink. No hook script is committed, so a typed ESLint config does not need an ignore for tokenprof. If `node_modules/tokenprof` is missing, the hook exits 0 and records nothing, so a teammate who has not installed yet is not blocked.
@@ -112,20 +112,25 @@ Installs hooks for this workspace. Personal is the default. Team mode is describ
 
 Fetches the latest published tokenprof (`npx tokenprof@latest update`), then refreshes `.tokenprof/runtime/` and rewrites tokenprof hooks for the current workspace. Keeps the copied runtime for Cursor hooks. Does not add tokenprof to the profiled repo's `package.json`.
 
-### `tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]`
+### `tokenprof report [--last N] [--exclude-model <pattern>] [--redact] [--md] [--json] [-o|--out [path]]`
 
-Lists recent sessions (default last 10) with session id, time range, duration, model(s), estimated cost, input / cache-read / output tokens, tool breakdown, subagent count, and waste signals. Child conversations launched by subagents are folded into the parent session, so the list stays comparable.
+Lists recent sessions (default last 10) with session id, time range, duration, model(s), estimated cost, input / cache-read / output tokens, tool breakdown, subagent count, and waste signals. Child conversations launched by subagents are folded into the parent session, so the list stays comparable. Tool calls are recorded hook calls, with the parent and subagent split. A subagent token estimate is labeled a lower bound. When a Cursor usage export has been imported, the report shows `Real usage (Cursor export)` for matching rows.
 
-### `tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]`
+### `tokenprof inspect [session-id] [--exclude-model <pattern>] [--redact] [--md] [--json] [-o|--out [path]]`
 
 Detailed autopsy of one session (defaults to most recent; supports id prefix match):
 
-- Exploration vs execution (Read/Grep before vs after first Write)
+- Exploration vs execution (Read/Grep before vs after first Write in the session tree, plus the parent-only figure)
 - Hottest / re-read files (full vs sliced) with optional `est.` token/$ impact
 - Verbose shell commands (output chars/KB injected into context) with `est.` replay cost
 - Loop / waste signals sorted by highest estimated impact when size is known
 - Subagent breakdown: parent vs subagent tool calls, plus each child's type, task, tool count, re-reads, grep volume, waste signals, and estimated impact
-- When Cursor omitted child token counts, a labeled **subagent cost estimate** from the child transcript and recorded tool output. Measured parent cost stays separate.
+- Tool calls are recorded hook calls. The breakdown includes subagent Write, Edit, and other tools, with a parent and subagent split. Read/Grep before the first Write uses the first write in the whole session tree, and the parent-only figure is shown too.
+- When Cursor omitted child token counts, a **lower bound** subagent cost estimate from the child transcript and recorded tool output. It misses the system prompt, tool schemas, and later context replay. Measured parent cost stays separate.
+
+### `tokenprof usage import <file.csv> [--exclude-model <pattern>]`
+
+Imports a Cursor usage export that you downloaded from the dashboard. Rows stay in `.tokenprof/usage.jsonl`. Inspect, the dashboard, compare, and reports match a row to a session when its timestamp falls between the session start and end, plus a two-minute margin. `--exclude-model` drops rows whose model matches a substring or `*` pattern, at import time or when reading a session, which is useful when the same export also contains another client's rows. Cost is shown only when the model is in the built-in pricing table and the row has input or output tokens. Otherwise the row contributes tokens only.
 
 `est.` waste impacts multiply by remaining **LLM turns** (parallel tool calls within ~2s are one turn), then cap/scale against the session’s real token & cost totals so a single re-read can never exceed what the session actually spent.
 
@@ -137,7 +142,7 @@ Session: sess-alpha-11111111
   Models: claude-sonnet-4
   Estimated cost: $0.147750
   Tokens: 20.0k in (20.0k uncached · 80.0k cache read · 5.0k cache write) · 3.0k out (80% cache hit)
-  Tool calls: 9
+  Tool calls: 9 recorded hook calls (9 parent, 0 subagent)
 
 --- Tool breakdown ---
 Tool   Count

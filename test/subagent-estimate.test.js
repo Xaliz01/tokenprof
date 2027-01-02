@@ -153,8 +153,8 @@ describe('subagent cost estimate', () => {
     assert.equal(estimate.cache_read_input_tokens, turn1In);
     assert.equal(estimate.estimated_cost, expected);
     assert.ok(estimate.estimated_cost < uncached, 'replayed context must not be priced as uncached input');
-    assert.match(estimate.estimated_cost_fmt, /^est\. /);
-    assert.match(estimate.note, /Estimate only/);
+    assert.match(estimate.estimated_cost_fmt, /lower bound est\. /);
+    assert.match(estimate.note, /Lower bound only/);
     assert.match(estimate.note, /cache read/);
     assert.match(estimate.note, /not billed cost/);
     assert.equal(child.cost_estimate.transcript_found, true);
@@ -162,14 +162,14 @@ describe('subagent cost estimate', () => {
 
     const inspect = formatInspect(analysis);
     assert.match(inspect, /Estimated cost: \$/);
-    assert.match(inspect, /Subagent cost estimate: est\. /);
-    assert.match(inspect, /Cost with subagent estimate: est\. /);
-    assert.match(inspect, /Estimate only/);
+    assert.match(inspect, /Subagent cost estimate \(lower bound\): lower bound est\. /);
+    assert.match(inspect, /Cost with subagent estimate: lower bound est\. /);
+    assert.match(inspect, /Lower bound only/);
     assert.match(inspect, /without token counts from Cursor/);
 
     const cli = runCli(['inspect', 'parent-est'], { cwd: dir, env: { TOKENPROF_CURSOR_PROJECTS: process.env.TOKENPROF_CURSOR_PROJECTS } });
     assert.equal(cli.status, 0, cli.stderr);
-    assert.match(cli.stdout, /Subagent cost estimate: est\. /);
+    assert.match(cli.stdout, /Subagent cost estimate \(lower bound\): lower bound est\. /);
     assert.match(cli.stdout, /not billed cost/);
   });
 
@@ -216,18 +216,18 @@ describe('subagent cost estimate', () => {
     assert.equal(estimate.estimate, true);
     assert.ok(estimate.a_raw > 0);
     assert.equal(estimate.b_raw, 0);
-    assert.match(String(estimate.a), /^est\. /);
+    assert.match(String(estimate.a), /lower bound est\. /);
     assert.equal(estimate.b, '—');
-    assert.match(String(combined.a), /^est\. /);
+    assert.match(String(combined.a), /lower bound est\. /);
     assert.equal(combined.a_raw, a.estimated_cost + a.subagents.cost_estimate.estimated_cost);
-    assert.match(comparison.estimate_note, /Estimate only/);
+    assert.match(comparison.estimate_note, /Lower bound only/);
 
     const text = formatCompare(comparison);
     assert.match(text, /Estimated cost \(USD\)/);
     assert.match(text, /Subagent cost estimate \(USD\)/);
     assert.match(text, /Cost with subagent estimate \(USD\)/);
     assert.match(text, /est\. /);
-    assert.match(text, /Estimate: Estimate only/);
+    assert.match(text, /Estimate: Lower bound only/);
     assert.match(text, /not billed cost/);
 
     const cli = runCli(['compare', 'parent-est', 'parent-quiet'], {
@@ -296,7 +296,7 @@ describe('subagent cost estimate', () => {
     assert.equal(analysis.subagents.cost_estimate.available, true);
     assert.equal(analysis.subagents.cost_estimate.method, 'tool-events');
     assert.equal(analysis.subagents.children[0].cost_estimate.transcript_found, false);
-    assert.match(analysis.subagents.cost_estimate.estimated_cost_fmt, /^est\. /);
+    assert.match(analysis.subagents.cost_estimate.estimated_cost_fmt, /lower bound est\. /);
   });
 
   it('does not replay Write input as tool output', () => {

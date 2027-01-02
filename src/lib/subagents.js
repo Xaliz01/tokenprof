@@ -255,7 +255,10 @@ function collectEventLinks(events, map) {
       rememberLink(map, asId(event.child_conversation_id), root);
       rememberLink(map, asId(event.subagent_id), root);
       rememberLink(map, childIdFromTranscript(event.transcript_path), root);
-      if (event.session_id && event.session_id !== root && (event.source_conversation_id || event.subagent_id || event.child_conversation_id)) {
+      // A child tool hook may carry only parent_conversation_id. The child
+      // conversation id is then the event session id, and that id still has
+      // to fold onto the parent or the child's writes never reach inspect.
+      if (event.session_id && event.session_id !== root) {
         rememberLink(map, asId(event.session_id), root);
       }
     }

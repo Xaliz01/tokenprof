@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0
+
+Subagent tool calls that name the parent only in `parent_conversation_id` are folded onto the parent session. Inspect, the dashboard, compare, and reports count those calls in the tool breakdown and show the parent and subagent split. A matching `preToolUse` and `postToolUse` pair counts once. Read/Grep before the first Write uses writes from the whole session tree, and the parent-only figure is shown beside it.
+
+The subagent token estimate is labeled a lower bound. It misses the system prompt, tool schemas, and context replayed on later turns. `tokenprof usage import <file.csv>` stores a Cursor usage export locally. Inspect, the dashboard, and compare match those rows to a session by time and show `Real usage (Cursor export)` per model, replacing the estimate when rows match. `--exclude-model` drops other clients' rows. Cost is computed only for models in the pricing table.
+
 ## 2.1.6
 
 `tokenprof inspect`, the dashboard, `compare`, and reports now share one session-totals calculation. Cursor `stop`, `afterAgentResponse`, and `sessionEnd` payloads that repeat the same cumulative token snapshot are counted once, including when those hooks carry different `generation_id` values. A later snapshot that drops starts a new delta and is added. A subagent stop that only repeats the parent cumulative is not added again. Cost uses `model_id` when Cursor sends it, and `grok-4.7-high` is priced with the Grok 4.7 rates. The same tool call recorded twice is counted once. Cache-hit rate and waste caps use the corrected totals.

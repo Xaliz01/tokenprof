@@ -148,7 +148,7 @@ function formatReport(summaries, options = {}) {
       s.measured === false ? 'unmeasured' : formatCompactTokens(s.input_tokens ?? 0),
       s.measured === false ? '-' : formatCompactTokens(s.cache_read_input_tokens ?? 0),
       s.measured === false ? '-' : formatCompactTokens(s.output_tokens ?? 0),
-      toolStr || '-',
+      s.tool_call_label || toolStr || '-',
       subs ? String(subs) : '-',
       waste ? String(waste) : '-',
     ];
@@ -161,12 +161,34 @@ function formatReport(summaries, options = {}) {
       mdTable(headers, rows),
       '',
       ...summaries.flatMap((s) => {
-        if (!(s.waste_signals || []).length) return [];
-        return [
-          `### ${shortId(s.session_id)} waste signals`,
-          ...s.waste_signals.map((w) => `- ${w}`),
-          '',
-        ];
+        const lines = [];
+        const usage = s.real_usage;
+        const estimate = s.subagent_cost_estimate;
+        if (usage && usage.available) {
+          lines.push(`### ${shortId(s.session_id)} ${usage.label}`);
+          lines.push(`- ${usage.total_tokens} tokens`);
+          for (const model of usage.models || []) {
+            lines.push(
+              `- ${model.model}: ${model.total_tokens} tokens` +
+                (model.estimated_cost_fmt ? ` · ${model.estimated_cost_fmt}` : ' · tokens only')
+            );
+          }
+          lines.push('');
+        } else if (estimate && estimate.available) {
+          lines.push(
+            `### ${shortId(s.session_id)} subagent cost estimate (lower bound)`,
+            `- ${estimate.estimated_cost_fmt}`,
+            ''
+          );
+        }
+        if ((s.waste_signals || []).length) {
+          lines.push(
+            `### ${shortId(s.session_id)} waste signals`,
+            ...s.waste_signals.map((w) => `- ${w}`),
+            ''
+          );
+        }
+        return lines;
       }),
     ].join('\n');
   }
@@ -186,6 +208,17 @@ function formatReport(summaries, options = {}) {
   ]);
 
   for (const s of summaries) {
+    const usage = s.real_usage;
+    const estimate = s.subagent_cost_estimate;
+    if (usage && usage.available) {
+      out += `\n\n${shortId(s.session_id)} ${usage.label}: ${usage.total_tokens} tokens`;
+      for (const model of usage.models || []) {
+        out += `\n  ${model.model}: ${model.total_tokens} tokens` +
+          (model.estimated_cost_fmt ? ` · ${model.estimated_cost_fmt}` : ' · tokens only');
+      }
+    } else if (estimate && estimate.available) {
+      out += `\n\n${shortId(s.session_id)} subagent cost estimate (lower bound): ${estimate.estimated_cost_fmt}`;
+    }
     if ((s.waste_signals || []).length) {
       out += `\n\n${shortId(s.session_id)} waste:\n`;
       out += s.waste_signals.map((w) => `  - ${w}`).join('\n');
@@ -216,7 +249,7 @@ function formatInspect(analysis, options = {}) {
   lines.push(bullet(`Estimated cost: ${analysis.estimated_cost_fmt}`));
   lines.push(...formatSubagentCostEstimate(analysis, bullet));
   lines.push(bullet(formatTokenSummary(analysis.metrics)));
-  lines.push(bullet(`Tool calls: ${analysis.total_tool_calls}`));
+  lines.push(bullet(`Tool calls: ${analysis.tool_call_label || analysis.total_tool_calls}`));
   lines.push(
     bullet(
       `LLM turns: ${analysis.total_llm_turns || 0} (${analysis.turn_source_label || analysis.turn_source || 'estimated'})`
@@ -242,7 +275,7 @@ function formatInspect(analysis, options = {}) {
     );
     lines.push(
       bullet(
-        `Tool calls: ${sub.parent_tool_calls || 0} parent · ${sub.subagent_tool_calls || 0} subagent`
+        `Tool calls: ${analysis.tool_call_label || `${sub.parent_tool_calls || 0} parent · ${sub.subagent_tool_calls || 0} subagent`}`
       )
     );
     const children = sub.children || [];
@@ -267,21 +300,40 @@ function formatInspect(analysis, options = {}) {
     }
   }
 
-  const toolRows = Object.entries(analysis.tools || {}).map(([k, v]) => [k, String(v)]);
+  const toolNames = [...new Set([
+    ...Object.keys(analysis.tools || {}),
+    ...Object.keys(analysis.tools_parent || {}),
+    ...Object.keys(analysis.tools_subagent || {}),
+  ])];
+  const toolRows = toolNames.map((name) => [
+    name,
+    String((analysis.tools && analysis.tools[name]) || 0),
+    String((analysis.tools_parent && analysis.tools_parent[name]) || 0),
+    String((analysis.tools_subagent && analysis.tools_subagent[name]) || 0),
+  ]);
   if (toolRows.length) {
     lines.push(h3('Tool breakdown'));
-    if (options.md) lines.push(mdTable(['Tool', 'Count'], toolRows));
-    else lines.push(terminalTable(['Tool', 'Count'], toolRows));
+    lines.push(bullet('Counts recorded hook calls after pairing shell events and dropping a matching preToolUse.'));
+    if (options.md) lines.push(mdTable(['Tool', 'Total', 'Parent', 'Subagent'], toolRows));
+    else lines.push(terminalTable(['Tool', 'Total', 'Parent', 'Subagent'], toolRows));
   }
 
   lines.push(h3('Exploration vs Execution'));
   const ex = analysis.exploration || {};
   lines.push(
     bullet(
-      `Read/Grep before first Write: ${ex.before_first_write} (${ex.before_pct}%)`
+      `Read/Grep before first Write (session tree): ${ex.before_first_write} (${ex.before_pct}%)`
     )
   );
-  lines.push(bullet(`Read/Grep after first Write: ${ex.after_first_write}`));
+  lines.push(bullet(`Read/Grep after first Write (session tree): ${ex.after_first_write}`));
+  const parentEx = analysis.exploration_parent;
+  if (parentEx) {
+    lines.push(
+      bullet(
+        `Read/Grep before first Write (parent only): ${parentEx.before_first_write} (${parentEx.before_pct}%)`
+      )
+    );
+  }
 
   if ((analysis.hottest_files || []).length) {
     lines.push(h3('Top re-read / hottest files'));
@@ -367,7 +419,9 @@ function formatCompare(comparison, options = {}) {
       comparison.task_id ? `Task: ${comparison.task_id}` : null,
       comparison.require_success ? 'Success gate: both sessions passed' : null,
       ...composition,
-      comparison.estimate_note ? `Estimate: ${comparison.estimate_note}` : null,
+      comparison.real_usage_a ? `A ${comparison.real_usage_a.label}: ${comparison.real_usage_a.total_tokens} tokens` : null,
+      comparison.real_usage_b ? `B ${comparison.real_usage_b.label}: ${comparison.real_usage_b.total_tokens} tokens` : null,
+      comparison.estimate_note && !comparison.real_usage_a && !comparison.real_usage_b ? `Estimate: ${comparison.estimate_note}` : null,
       comparison.subagent_warning ? comparison.subagent_warning : null,
       comparison.turn_warning ? comparison.turn_warning : null,
       '',
@@ -382,7 +436,9 @@ function formatCompare(comparison, options = {}) {
     comparison.task_id ? `Task: ${comparison.task_id}` : null,
     comparison.require_success ? 'Success gate: both sessions passed' : null,
     ...composition,
-    comparison.estimate_note ? `Estimate: ${comparison.estimate_note}` : null,
+    comparison.real_usage_a ? `A ${comparison.real_usage_a.label}: ${comparison.real_usage_a.total_tokens} tokens` : null,
+    comparison.real_usage_b ? `B ${comparison.real_usage_b.label}: ${comparison.real_usage_b.total_tokens} tokens` : null,
+    comparison.estimate_note && !comparison.real_usage_a && !comparison.real_usage_b ? `Estimate: ${comparison.estimate_note}` : null,
     comparison.subagent_warning ? comparison.subagent_warning : null,
     comparison.turn_warning ? comparison.turn_warning : null,
     '',
@@ -552,12 +608,25 @@ function formatCompareValue(row, side) {
   }
   if (isTokenMetricLabel(row.metric)) {
     const compact = formatCompactTokens(raw);
-    return row.estimate ? `est. ${compact}` : compact;
+    return row.estimate ? `lower bound est. ${compact}` : compact;
   }
   return String(display);
 }
 
+function formatRealUsage(analysis, bullet) {
+  const usage = analysis && analysis.real_usage;
+  if (!usage || !usage.available) return [];
+  const lines = [bullet(`${usage.label}: ${usage.total_tokens} tokens` + (usage.estimated_cost_fmt ? ` · ${usage.estimated_cost_fmt}` : ' · tokens only'))];
+  for (const model of usage.models || []) {
+    const cost = model.estimated_cost_fmt ? ` · ${model.estimated_cost_fmt}` : ' · tokens only';
+    lines.push(bullet(`${model.model}: ${model.total_tokens} tokens${cost}`));
+  }
+  return lines;
+}
+
 function formatSubagentCostEstimate(analysis, bullet) {
+  const usageLines = formatRealUsage(analysis, bullet);
+  if (usageLines.length) return usageLines;
   const estimate = analysis.subagents && analysis.subagents.cost_estimate;
   const sub = analysis.subagents || {};
   if (!estimate || (!(sub.started || 0) && !(sub.children || []).length && !(sub.subagent_tool_calls > 0))) {
@@ -567,7 +636,7 @@ function formatSubagentCostEstimate(analysis, bullet) {
   if (estimate.available) {
     lines.push(
       bullet(
-        `Subagent cost estimate: ${estimate.estimated_cost_fmt} · ${formatCompactTokens(estimate.input_tokens)} in · ${formatCompactTokens(estimate.output_tokens)} out`
+        `Subagent cost estimate (lower bound): ${estimate.estimated_cost_fmt} · ${formatCompactTokens(estimate.input_tokens)} in · ${formatCompactTokens(estimate.output_tokens)} out`
       )
     );
     if (analysis.cost_with_subagent_estimate_fmt) {

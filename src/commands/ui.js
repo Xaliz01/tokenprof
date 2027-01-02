@@ -124,6 +124,7 @@ function createUiServer(options = {}) {
     file: options.file,
     redact: redactLocked,
     last: options.last ?? 50,
+    excludeModels: options.excludeModels || [],
   };
 
   const server = http.createServer((req, res) => {
@@ -455,6 +456,7 @@ async function uiCommand(args) {
     root: args.root || null,
     cwd: args.cwd || null,
     last: args.last ?? 50,
+    excludeModels: args.excludeModels || [],
   });
 
   process.stdout.write(`tokenprof UI running at ${started.url} (Ctrl+C to stop)\n`);

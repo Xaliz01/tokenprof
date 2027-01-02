@@ -328,7 +328,7 @@ describe('dashboard subagent cost estimate', () => {
 
     const est = uiData.details['parent-est'];
     assert.equal(est.estimated_cost_fmt, '$0.003750');
-    assert.match(est.subagents.cost_estimate.estimated_cost_fmt, /^est\. /);
+    assert.match(est.subagents.cost_estimate.estimated_cost_fmt, /lower bound est\. /);
     assert.equal(started.port > 0, true);
   });
 });

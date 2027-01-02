@@ -22,7 +22,7 @@ async function inspectCommand(args) {
     );
   }
 
-  let analysis = analyzeSession(session, { workspaceRoot });
+  let analysis = analyzeSession(session, { workspaceRoot, excludeModels: args.excludeModels || [] });
 
   if (args.redact) {
     const repoName = path.basename(workspaceRoot);
