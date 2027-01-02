@@ -151,6 +151,12 @@ function collectPayloadPathCandidates(payload) {
     'dir',
     'workspace_root',
     'workspaceRoot',
+    'target',
+    'file',
+    'transcript_path',
+    'transcriptPath',
+    'agent_transcript_path',
+    'agentTranscriptPath',
   ];
 
   for (const key of keys) {
@@ -174,6 +180,17 @@ function collectPayloadPathCandidates(payload) {
     }
   }
 
+  for (const key of ['edits', 'files', 'file_paths', 'filePaths']) {
+    const list = payload[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string') push(item);
+      else if (item && typeof item === 'object') {
+        for (const field of keys) push(item[field]);
+      }
+    }
+  }
+
   return found;
 }
 
@@ -183,9 +200,37 @@ function collectPayloadPathCandidates(payload) {
  */
 function matchRootByPath(filePath, roots) {
   if (!filePath || typeof filePath !== 'string') return null;
+  const trimmed = filePath.trim();
+  if (!trimmed) return null;
+
+  if (!path.isAbsolute(trimmed)) {
+    const normalized = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
+    let named = null;
+    let namedLen = -1;
+    for (const root of roots) {
+      const base = path.basename(root);
+      if ((normalized === base || normalized.startsWith(`${base}/`)) && root.length > namedLen) {
+        named = root;
+        namedLen = root.length;
+      }
+    }
+    if (named) return named;
+
+    const hits = [];
+    for (const root of roots) {
+      const candidate = path.resolve(root, trimmed);
+      if (isPathInsideRoot(candidate, root) && fs.existsSync(candidate)) hits.push(root);
+    }
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) {
+      hits.sort((a, b) => b.length - a.length);
+      return hits[0];
+    }
+  }
+
   let resolved;
   try {
-    resolved = path.resolve(filePath);
+    resolved = path.resolve(trimmed);
   } catch {
     return null;
   }
@@ -343,6 +388,7 @@ module.exports = {
   resolveWorkspaceRoot,
   extractWorkspaceFromPayload,
   extractWorkspaceRootsList,
+  normalizeWorkspaceRoots,
   matchRootByPath,
   matchRootByPayloadPaths,
   matchRootByMarkers,
@@ -353,4 +399,5 @@ module.exports = {
   sessionsPath,
   toRepoRelativePath,
   isPathInsideRoot,
+  sessionsFileContainsSession,
 };

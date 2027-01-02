@@ -385,6 +385,7 @@ function attachOrphanSubagentSessions(events, groupSessions) {
 module.exports = {
   subagentMapPath,
   readSubagentMap,
+  writeSubagentMap,
   rememberSubagent,
   resolveLinkedSessionId,
   parentIdFrom,

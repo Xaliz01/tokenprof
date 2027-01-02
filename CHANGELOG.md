@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.5
+
+In a Cursor window with more than one workspace root, hooks now record each event in the root that contains that event's paths. Later events without a path stay with that session. Events that arrive before any path is known are held in the user Cursor directory and written once the root is known, or to the first root with a low-confidence mark if the session ends first. `TOKENPROF_ROOT` overrides the choice. `tokenprof doctor` reports a session whose tool paths all sit under another project, and `tokenprof move-session` moves that session. Re-running personal init upgrades the hook script and says so. Team hooks use the same path match.
+
 ## 2.1.4
 
 Switching from team hooks to personal hooks deletes the project `.cursor/hooks.json` when no hooks remain, and leaves other project hooks untouched. `tokenprof uninstall` does the same, and personal init does not create an empty project hooks file. Init prints what it did with that file. A leftover repo `.tokenprof/runtime` is reported by `tokenprof doctor` and removed by personal init after confirmation or `--yes`.

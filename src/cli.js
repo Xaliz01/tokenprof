@@ -16,6 +16,7 @@ const { ingestCommand } = require('./commands/ingest');
 const { auditCommand } = require('./commands/audit');
 const { updateCommand } = require('./commands/update');
 const { doctorCommand } = require('./commands/doctor');
+const { moveSessionCommand } = require('./commands/move-session');
 const { closePrompt } = require('./lib/prompt');
 const { resolveWorkspaceRoot } = require('./lib/workspace');
 const { applyWorkspaceConfig } = require('./lib/config');
@@ -41,7 +42,8 @@ Usage:
   tokenprof init [--mode personal|team] [--yes] [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
   tokenprof update [--local] [--global] [--command <cmd>] [--adapter cursor|claude-code]
   tokenprof uninstall [--yes] [--adapter cursor|claude-code]
-  tokenprof doctor [--root <path>]
+  tokenprof doctor [--root <path>] [--fix] [--yes]
+  tokenprof move-session <session_id> --to <dir> [--root <path>]
   tokenprof ingest [--adapter claude-code|codex]
   tokenprof report [--last N] [--redact] [--md] [--json] [-o|--out [path]]
   tokenprof inspect [session-id] [--redact] [--md] [--json] [-o|--out [path]]
@@ -119,6 +121,8 @@ async function runInner(argv) {
       return runUserCommand('uninstall', parseArgs(rest), uninstallCommand);
     case 'doctor':
       return runUserCommand('doctor', parseArgs(rest), doctorCommand);
+    case 'move-session':
+      return runUserCommand('move-session', parseArgs(rest, { positional: ['sessionId'] }), moveSessionCommand);
     case 'hook':
       return hookCommand(rest);
     case 'report':
@@ -309,7 +313,8 @@ function needsValue(key) {
     key === 'task' ||
     key === 'check' ||
     key === 'sessions' ||
-    key === 'mode'
+    key === 'mode' ||
+    key === 'to'
   );
 }
 
@@ -393,6 +398,12 @@ function assignFlag(result, key, value) {
       break;
     case 'yes':
       result.yes = Boolean(value);
+      break;
+    case 'fix':
+      result.fix = Boolean(value);
+      break;
+    case 'to':
+      result.to = String(value);
       break;
     case 'help':
       result.help = true;
