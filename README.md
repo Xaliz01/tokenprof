@@ -81,7 +81,7 @@ npx tokenprof uninstall
 ```bash
 npx tokenprof init --mode team
 # then run the printed install command, for example:
-npm install --save-dev tokenprof@2.1.4
+npm install --save-dev tokenprof@2.1.5
 ```
 
 Team mode pins the current tokenprof version in `devDependencies` and writes one stable project hook command for every event. The command is a `node -e` script, so it stays CommonJS when the repo `"type"` is `"module"`, and it resolves `tokenprof` through the package layout, including a pnpm symlink. No hook script is committed, so a typed ESLint config does not need an ignore for tokenprof. If `node_modules/tokenprof` is missing, the hook exits 0 and records nothing, so a teammate who has not installed yet is not blocked.

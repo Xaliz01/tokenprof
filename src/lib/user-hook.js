@@ -65,11 +65,57 @@ function existingDir(value) {
   }
 }
 
+function matchRoot(filePath, roots) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  const trimmed = filePath.trim();
+  if (!trimmed) return null;
+  if (!path.isAbsolute(trimmed)) {
+    const normalized = trimmed.replace(/\\\\/g, '/').replace(/^\\.\\//, '');
+    let named = null;
+    for (const root of roots) {
+      const base = path.basename(root);
+      if (normalized === base || normalized.startsWith(base + '/')) {
+        if (!named || root.length > named.length) named = root;
+      }
+    }
+    if (named) return named;
+  }
+  let resolved;
+  try { resolved = path.resolve(trimmed); } catch { return null; }
+  let best = null;
+  for (const root of roots) {
+    if ((resolved === root || resolved.startsWith(root + path.sep)) && (!best || root.length > best.length)) best = root;
+  }
+  return best;
+}
+
+function payloadPaths(payload) {
+  const found = [];
+  const push = (value) => { if (typeof value === 'string' && value.trim()) found.push(value.trim()); };
+  const keys = ['file_path','filePath','target_file','targetFile','path','target','file','working_directory','workingDirectory','cwd','directory','dir','transcript_path','transcriptPath','agent_transcript_path','agentTranscriptPath'];
+  if (!payload || typeof payload !== 'object') return found;
+  for (const key of keys) push(payload[key]);
+  for (const container of [payload.tool_input, payload.toolInput, payload.input, payload.arguments, payload.args]) {
+    if (!container || typeof container !== 'object') continue;
+    for (const key of keys) push(container[key]);
+  }
+  return found;
+}
+
 function projectRoot(payload) {
+  const forced = process.env.TOKENPROF_ROOT;
+  const forcedDir = existingDir(forced);
+  if (forcedDir) return forcedDir;
   const raw = payload && (payload.workspace_roots || payload.workspaceRoots);
   const roots = Array.isArray(raw) ? raw.map(existingDir).filter(Boolean) : [];
   if (roots.length === 1) return roots[0];
   if (roots.length > 1) {
+    let best = null;
+    for (const candidate of payloadPaths(payload)) {
+      const match = matchRoot(candidate, roots);
+      if (match && (!best || match.length > best.length)) best = match;
+    }
+    if (best) return best;
     const cwd = path.resolve(process.cwd());
     const match = roots.find((root) => cwd === root || cwd.startsWith(root + path.sep));
     return match || roots[0];

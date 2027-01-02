@@ -11,9 +11,19 @@ const { teamHookCommand, legacyTeamHookPaths } = require('../lib/team-hook');
 const { readHookStatus, hookErrorsPath } = require('../lib/hook-log');
 const { sessionsPath } = require('../lib/workspace');
 const { hasTokenprofDependency, detectPackageManager } = require('../lib/package-manager');
+const { findMisplacedSessions, moveSession } = require('../lib/move-session');
+const { canPrompt, promptYesNo, closePrompt } = require('../lib/prompt');
 
-function doctorCommand(args) {
-  const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd });
+async function doctorCommand(args) {
+  try {
+    return await doctorCommandInner(args);
+  } finally {
+    closePrompt();
+  }
+}
+
+async function doctorCommandInner(args) {
+  const workspaceRoot = resolveWorkspaceRoot({ cwd: args.cwd, root: args.root });
   const mode = detectHookInstallMode(workspaceRoot) || 'none';
   const projectHooks = hooksJsonPath(workspaceRoot);
   const userHooks = userHooksJsonPath();
@@ -35,7 +45,27 @@ function doctorCommand(args) {
     `sessions: ${sessionsPath(workspaceRoot)}`,
     `hook errors: ${fs.existsSync(hookErrorsPath(workspaceRoot)) ? hookErrorsPath(workspaceRoot) : 'none'}`,
   ];
+  const misplaced = findMisplacedSessions(workspaceRoot);
+  for (const item of misplaced) {
+    lines.push(`misplaced session: ${item.sessionId} tool paths are under ${item.to}`);
+    lines.push(`  move with: tokenprof move-session ${item.sessionId} --to ${item.to}`);
+  }
   process.stdout.write(`${lines.join('\n')}\n`);
+
+  if (args.fix && misplaced.length) {
+    let run = Boolean(args.yes);
+    if (!run && canPrompt()) {
+      run = await promptYesNo(`Move ${misplaced.length} misplaced session(s) to the matching project?`);
+    }
+    if (!run) {
+      process.stdout.write('Left misplaced sessions in place. Re-run with --yes to move them.\n');
+      return;
+    }
+    for (const item of misplaced) {
+      const moved = moveSession(item.sessionId, workspaceRoot, item.to);
+      process.stdout.write(`Moved ${moved.moved} event(s) for ${moved.sessionId} to ${moved.to}\n`);
+    }
+  }
 }
 
 function describeRepoRuntime(workspaceRoot) {

@@ -219,7 +219,10 @@ async function initPersonal(args, workspaceRoot) {
     command = 'tokenprof hook';
   } else {
     const runtimeBin = installRuntimeAt(userRuntimeDir(), packageRoot());
+    const hookFile = require('../lib/user-hook').userHookPath();
+    const previousHook = fs.existsSync(hookFile) ? fs.readFileSync(hookFile, 'utf8') : null;
     writeUserHook({ runtimeBin });
+    args.hookUpgraded = Boolean(previousHook && previousHook !== fs.readFileSync(hookFile, 'utf8'));
     command = userHookCommand();
     runtime = userRuntimeDir();
   }
@@ -238,6 +241,7 @@ async function initPersonal(args, workspaceRoot) {
       `  version: ${packageVersion()}`,
       `  command: ${result.command}`,
       runtime ? `  runtime: ${runtime}` : null,
+      args.hookUpgraded ? '  hook:    upgraded personal hook script' : null,
       `  root:    ${workspaceRoot}`,
       `  events:  ${result.events.join(', ')}`,
       projectHooksMessage(projectHooks),

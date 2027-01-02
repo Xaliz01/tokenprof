@@ -91,6 +91,7 @@ describe('multi-root workspace resolution', () => {
       const payload = {
         conversation_id: 'sess-root-shell',
         command: 'npm test',
+        cwd: repoB,
         exit_code: 0,
         stdout: 'ok',
         stderr: '',
@@ -109,7 +110,16 @@ describe('multi-root workspace resolution', () => {
       assert.equal(events[0].command, 'npm test');
     });
 
-    it('hook stop with --root repoB writes into repoB (no path in payload)', () => {
+    it('hook stop with --root repoB writes into repoB after the session was attributed there', () => {
+      runCli(['hook', 'postToolUse'], {
+        cwd: parent,
+        input: JSON.stringify({
+          conversation_id: 'sess-root-stop',
+          tool_name: 'Read',
+          tool_input: { path: path.join(repoB, 'src', 'b.ts') },
+          workspace_roots: [repoA, repoB],
+        }),
+      });
       const payload = {
         conversation_id: 'sess-root-stop',
         model: 'gpt-4o',
@@ -129,10 +139,10 @@ describe('multi-root workspace resolution', () => {
       assert.equal(result.status, 0, result.stderr);
       assert.equal(readEvents(repoA).length, 0);
       const events = readEvents(repoB);
-      assert.equal(events.length, 1);
-      assert.equal(events[0].type, 'stop');
-      assert.equal(events[0].session_id, 'sess-root-stop');
-      assert.ok(events[0].estimated_cost >= 0);
+      const stop = events.find((event) => event.type === 'stop');
+      assert.ok(stop);
+      assert.equal(stop.session_id, 'sess-root-stop');
+      assert.ok(stop.estimated_cost >= 0);
     });
   });
 

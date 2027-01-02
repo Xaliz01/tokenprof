@@ -2,6 +2,7 @@
 
 const { resolveAdapter } = require('../adapters');
 const { resolveWorkspaceRoot } = require('../lib/workspace');
+const { attributeHookRoot } = require('../lib/session-roots');
 const { appendEvent, ensureTokenprofDir } = require('../lib/storage');
 const { estimateCost } = require('../lib/pricing');
 const { rememberSubagent, resolveLinkedSessionId } = require('../lib/subagents');
@@ -47,40 +48,22 @@ async function hookCommand(argv) {
     const adapter = resolveAdapter(eventName, adapterHint);
     if (!adapter) return silentOk(eventName);
 
-    workspaceRoot = resolveWorkspaceRoot({
+    const attributed = attributeHookRoot(payload, { eventName, rootFlag: root });
+    if (attributed.buffered) return silentOk(eventName);
+
+    workspaceRoot = attributed.root || resolveWorkspaceRoot({
       payload,
       cwd: process.cwd(),
       root: root || undefined,
     });
     applyWorkspaceConfig(workspaceRoot);
     ensureTokenprofDir(workspaceRoot);
-    rememberSubagent(workspaceRoot, payload);
 
-    const now = new Date().toISOString();
-    const normalized = adapter.normalize(eventName, payload, { workspaceRoot, now });
-    if (!normalized) return silentOk(eventName);
-
-    const events = Array.isArray(normalized) ? normalized : [normalized];
-    for (const event of events) {
-      const originalSessionId = event.session_id;
-      const childConversation =
-        payload.conversation_id ||
-        payload.conversationId ||
-        payload.session_id ||
-        payload.sessionId ||
-        originalSessionId;
-      const linked = resolveLinkedSessionId(workspaceRoot, payload, event.session_id);
-      if (linked) event.session_id = linked;
-      if (childConversation && linked && String(childConversation) !== String(linked)) {
-        event.source_conversation_id = String(childConversation);
-      } else if (originalSessionId && linked && originalSessionId !== linked) {
-        event.source_conversation_id = originalSessionId;
-      }
-      if ((event.type === 'stop' || event.type === 'subagent_stop') && event.metrics) {
-        event.estimated_cost = estimateCost(event.metrics, event.model);
-      }
-      appendEvent(workspaceRoot, event);
+    for (const pending of attributed.flush || []) {
+      const pendingAdapter = resolveAdapter(pending.eventName, adapterHint) || adapter;
+      recordHookPayload(workspaceRoot, pendingAdapter, pending.eventName, pending.payload, attributed.confidence);
     }
+    recordHookPayload(workspaceRoot, adapter, eventName, payload, attributed.confidence);
     writeHookStatus(workspaceRoot, { event: eventName, ok: true });
   } catch (err) {
     // Never disrupt the coding agent.
@@ -99,6 +82,35 @@ async function hookCommand(argv) {
  *   tokenprof hook --root /path postToolUse
  * and legacy shapes without --root.
  */
+function recordHookPayload(workspaceRoot, adapter, eventName, payload, confidence) {
+  rememberSubagent(workspaceRoot, payload);
+  const now = new Date().toISOString();
+  const normalized = adapter.normalize(eventName, payload, { workspaceRoot, now });
+  if (!normalized) return;
+  const events = Array.isArray(normalized) ? normalized : [normalized];
+  for (const event of events) {
+    const originalSessionId = event.session_id;
+    const childConversation =
+      payload.conversation_id ||
+      payload.conversationId ||
+      payload.session_id ||
+      payload.sessionId ||
+      originalSessionId;
+    const linked = resolveLinkedSessionId(workspaceRoot, payload, event.session_id);
+    if (linked) event.session_id = linked;
+    if (childConversation && linked && String(childConversation) !== String(linked)) {
+      event.source_conversation_id = String(childConversation);
+    } else if (originalSessionId && linked && originalSessionId !== linked) {
+      event.source_conversation_id = originalSessionId;
+    }
+    if ((event.type === 'stop' || event.type === 'subagent_stop') && event.metrics) {
+      event.estimated_cost = estimateCost(event.metrics, event.model);
+    }
+    if (confidence === 'low') event.root_confidence = 'low';
+    appendEvent(workspaceRoot, event);
+  }
+}
+
 function parseHookArgv(argv) {
   const rest = [];
   let root = null;
